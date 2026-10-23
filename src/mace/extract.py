@@ -142,7 +142,9 @@ def ocr(image, warnings):
             "on Debian/Ubuntu install tesseract-ocr and tesseract-ocr-eng.",
         )
     with tempfile.TemporaryDirectory(prefix="mace-ocr-") as tmp:
-        path = Path(tmp) / "page.png"
+        # Leptonica rewrites /tmp paths on macOS using TMPDIR. Resolve macOS's
+        # /tmp symlink first so it opens this file instead of a rewritten path.
+        path = (Path(tmp) / "page.png").resolve()
         image.save(path)
         output = subprocess.run(
             ["tesseract", str(path), "stdout", "tsv"], capture_output=True, timeout=90, check=True
