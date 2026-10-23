@@ -1,0 +1,68 @@
+# Validation and release status
+
+Validated on 2026-10-23 with Python 3.14.4, Node.js 22.23.1, the pinned `requirements.lock`, and `frontend/package-lock.json`. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key was used and no paid synthesis call was made.
+
+## Automated coverage
+
+**84 backend tests and two browser journeys passed.** The backend suite covers:
+
+- Project naming, identity, archive/unarchive, restart persistence, and isolated page/source/job/search/context retrieval.
+- Exact-byte optimistic revisions, simultaneous competing writers, history/restore, explicit page protection, idempotency, moves, relative links, and provenance preservation.
+- Seven actual process-exit fault points: before/after journal persistence, first/all file replacements, history persistence, and before/after index updates. Restart produces the full old or new change set, with one publication history record. A concurrent external edit is retained separately.
+- Valid and malformed external Markdown, unknown OKF types/metadata, v0.1 timestamps, single-mapping verification, YAML alias rejection, and reserved pages.
+- Full-project and OKF export/import, history preservation, archive hash validation, traversal, duplicate paths, symlinks, and captured-source integrity checks.
+- Browser pairing, same-origin/CSRF enforcement, Host validation, redacted settings validation errors, secret-file permissions, client capability and revocation.
+- MCP 2026-07-28 discovery and tool calls; 2025-11-25 initialization, all 14 tools, and nested page resources; simultaneous independent clients obtaining identical coherent context.
+- Complete context-envelope budgeting, empty results, explicit truncation, and keyed source provenance.
+- Durable ingestion, content deduplication, immutable replacement source versions, protected-page review, cancellation, invalid provenance, saved-proposal reuse, and explicit retry after an unknown provider outcome.
+- Mocked Responses API requests with the configured model, schema, official endpoint, no tools, `store=false`, bounded retries, refusal/incomplete handling, and sanitized provider errors.
+- DNS answers containing private addresses, pinned numeric connections, public-to-private redirects, oversized transfers, compressed-response rejection, and converter kernel-level network denial.
+
+Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover pairing, projects, manual create/edit/preview, search, history restore, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, and a 390-pixel viewport without horizontal overflow.
+
+`ruff check`, `ruff format --check`, TypeScript compilation, Vite production build, and Python wheel/sdist builds are included. The built wheel contains the UI assets; a separate installed-wheel smoke check passed for backend startup, asset serving, pairing, and the project API. CI is configured in `.github/workflows/ci.yml`; remote CI execution is not claimed.
+
+## Extraction matrix
+
+Fixtures are generated deterministically in `tests/test_ingestion.py` so their contents can be reviewed in source. Tests run the actual bounded subprocess converter, not mocked extraction.
+
+| Format | Verified fixture behavior |
+| --- | --- |
+| TXT / Markdown | Text and headings preserved |
+| HTML | Headings/text extracted; scripts removed; no resource fetching |
+| CSV / JSON / XML | Field structure preserved; external XML entities rejected |
+| DOCX | Paragraph text extracted |
+| PPTX | Slide text and speaker notes retained |
+| XLSX | Sheet names/cells retained; formulas remain literal text |
+| EPUB | Chapters follow the package spine |
+| Text PDF | Text and numbered page locations retained |
+| Scanned PDF | Rendered page OCR recovers known document text |
+| PNG / JPEG / TIFF | OCR recovers known document text |
+| Bad inputs | Corrupt/encrypted/unsupported/empty documents and >200-page PDFs fail explicitly |
+
+OCR was tested with Tesseract 5.5.0 and English trained data. This environment lacked system OCR packages, so the libraries and language data were unpacked into a temporary runtime for the tests; the operating system installation was not modified. A supported user installation must install the documented packages.
+
+These are representative format checks, not a claim of flawless layout reconstruction. OCR, unusual Office layouts, malformed files, password protection, and low-quality scans can fail or produce warnings. Additional language packs and a broader real-document corpus require review before expanding support claims. Legacy Office, audio/video, authenticated websites, JavaScript rendering, recursive crawling, and arbitrary archive extraction are unsupported.
+
+## Performance measurement
+
+`scripts/benchmark.py` creates 10,000 pages totaling 101,815,680 UTF-8 bytes (about 97 MiB), builds the index, warms retrieval, and measures 50 iterations. The query `deployment` matches all pages. Results on this Linux/ext4 host with four visible logical CPUs (AMD EPYC 9354P) and about 15.6 GiB of visible RAM:
+
+| Operation | Warm median | Warm p95 | Spec target |
+| --- | ---: | ---: | ---: |
+| Read page | 23.39 ms | 26.69 ms | <200 ms |
+| Search, first 20 results | 166.54 ms | 175.94 ms | <500 ms |
+
+The raw measured result is retained in `docs/benchmark.json`. These are application-service timings; they exclude HTTP/browser rendering, LLM latency, cold start/index construction, and concurrent ingestion load. The storage medium was not independently identified as SSD. Repeat on the intended 4-core/8-GiB installation before treating this as release certification.
+
+## Remaining release validation and deliberate limits
+
+- Run an explicitly authorized live-model smoke test and review grounded synthesis for overlapping and contradictory real sources. Mock tests prove pipeline behavior and validation, not model factual quality.
+- Exercise the user systemd installer on the intended Linux desktop, including logout/boot behavior. The foreground service and packaged UI are tested; a persistent user daemon was not installed on this machine.
+- Run public-internet page/document captures against a reviewed live corpus. Redirect/DNS/transfer controls are tested deterministically; online website availability and extraction quality vary.
+- Broaden the document corpus, accessibility/browser matrix, crash campaigns, and concurrent-load measurements before general release.
+- Source/converter limits are configurable locally using environment variables; synthesis budgets are exposed in Settings. Byte-v1 is deliberately more conservative than typical model tokenizers. Oversized inputs fail with split guidance rather than automatic chunked synthesis.
+- Archive import currently accepts ZIP. An existing OKF directory can be zipped and imported; direct arbitrary filesystem-path import is intentionally absent from agent tools.
+- Browser sessions expire on restart. External filesystem edits are detected by polling, and simultaneous external-write conflicts require manual reconciliation of preserved copies.
+
+The implementation is usable locally; completion of the specification's release acceptance checklist should not be inferred from code and mock tests alone.

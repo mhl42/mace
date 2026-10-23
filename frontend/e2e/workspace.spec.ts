@@ -1,0 +1,229 @@
+import { expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+
+async function pair(page: any) {
+  const code = execFileSync(
+    "../.venv/bin/mace",
+    ["pair", "--data-dir", process.env.MACE_TEST_DATA!],
+    { encoding: "utf8" },
+  ).trim();
+  await page.goto("/");
+  await page.getByLabel("Pairing code").fill(code);
+  await page.getByRole("button", { name: "Connect workspace" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Knowledge starts here." }),
+  ).toBeVisible();
+}
+
+test("pair, create, edit, search, history, ingestion, and agent settings", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await pair(page);
+  await page.getByRole("button", { name: "New project", exact: true }).click();
+  await page.getByLabel("Project name").fill("Release knowledge");
+  await page
+    .getByLabel("Description", { exact: true })
+    .fill("Shared deployment context for the team and its agents.");
+  await page
+    .getByRole("button", { name: "Create project", exact: true })
+    .click();
+  await expect(
+    page.locator(".document").getByRole("heading", { name: "Knowledge index" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Create page", exact: true }).click();
+  await page
+    .getByLabel("Concept ID", { exact: true })
+    .fill("concepts/checklist");
+  const md =
+    "---\ntype: Playbook\ntitle: Release checklist\ntags: [operations]\n---\n\n# Release checklist\n\nRun staging before production.\n\n<script>window.injected=true</script>\n\n![Remote](https://tracker.example/pixel.png)\n";
+  let remoteRequested = false;
+  await page.route("https://tracker.example/**", (route) => {
+    remoteRequested = true;
+    return route.abort();
+  });
+  await page.getByLabel("Markdown editor").fill(md);
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(
+    page
+      .locator(".document")
+      .getByRole("heading", { name: "Release checklist" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Save page", exact: true }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Saved." }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => Boolean((window as any).injected))).toBe(
+    false,
+  );
+  expect(remoteRequested).toBe(false);
+  await page.getByLabel("Search knowledge").fill("staging");
+  await expect(
+    page
+      .locator(".page-tree")
+      .getByRole("button", { name: /Release checklist/ }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Edit page", exact: true }).click();
+  await page
+    .getByLabel("Markdown editor")
+    .fill(md + "\nRecord the release owner.\n");
+  await page.getByRole("button", { name: "Save page", exact: true }).click();
+  await expect(
+    page.locator(".document").getByText("Record the release owner."),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await page.locator(".history-item").last().click();
+  await page.getByRole("button", { name: "Restore this revision" }).click();
+  await expect(
+    page.locator(".document").getByText("Record the release owner."),
+  ).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Add knowledge", exact: true })
+    .click();
+  await page.getByText("Or paste source text", { exact: true }).click();
+  await page
+    .getByLabel("Source title", { exact: true })
+    .fill("Deployment guide");
+  await page
+    .getByLabel("Source text", { exact: true })
+    .fill("Run staging before production. Check release notes.");
+  await page
+    .getByRole("button", { name: "Synthesize text", exact: true })
+    .click();
+  await expect(
+    page.locator(".job").getByText("completed", { exact: true }),
+  ).toBeVisible({ timeout: 20000 });
+  await page
+    .getByRole("button", { name: "Source library", exact: true })
+    .click();
+  await expect(page.locator(".source-card")).toHaveCount(1);
+  await page
+    .getByRole("button", { name: "Read extraction", exact: true })
+    .click();
+  await expect(
+    page
+      .locator(".document")
+      .getByText("Run staging before production. Check release notes."),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Settings & agents", exact: true })
+    .click();
+  await page
+    .getByLabel("Client label", { exact: true })
+    .fill("Browser test agent");
+  await page.getByRole("button", { name: "Create client token" }).click();
+  await expect(page.locator(".token-box")).toBeVisible();
+  await page.getByRole("button", { name: "Revoke", exact: true }).click();
+  await expect(page.locator(".client").getByText(/Revoked/)).toBeVisible();
+  expect(errors).toEqual([]);
+  await page
+    .getByRole("button", { name: "All projects", exact: false })
+    .click();
+  await page.screenshot({
+    path: "/tmp/mace-workspace-desktop.png",
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(
+    page.getByRole("heading", { name: "Knowledge starts here." }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+  await page.screenshot({
+    path: "/tmp/mace-workspace-mobile.png",
+    fullPage: true,
+  });
+});
+
+test("stale browser draft stays intact and protected ingestion opens review", async ({
+  page,
+}) => {
+  await pair(page);
+  await page.getByRole("button", { name: "New project", exact: true }).click();
+  await page.getByLabel("Project name").fill("Conflict review");
+  await page
+    .getByRole("button", { name: "Create project", exact: true })
+    .click();
+  await expect(
+    page.locator(".document").getByRole("heading", { name: "Knowledge index" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Create page", exact: true }).click();
+  await page
+    .getByLabel("Concept ID", { exact: true })
+    .fill("concepts/deployment");
+  const markdown =
+    "---\ntype: Playbook\ntitle: Deployment\n---\n\n# Deployment\n\nRun staging before production.";
+  await page.getByLabel("Markdown editor").fill(markdown);
+  await page.getByRole("button", { name: "Save page", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Edit page", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Edit page", exact: true }).click();
+  await page
+    .getByLabel("Markdown editor")
+    .fill(markdown + "\nMy unsaved draft.");
+  const pid = await page.locator("#project-select").inputValue();
+  const session = await (await page.request.get("/api/session")).json();
+  const current = await (
+    await page.request.get(
+      `/api/projects/${pid}/page?concept_id=concepts/deployment`,
+    )
+  ).json();
+  const update = await page.request.put(`/api/projects/${pid}/pages`, {
+    headers: { Origin: "http://127.0.0.1:7821", "X-Mace-CSRF": session.csrf },
+    data: {
+      concept_id: "concepts/deployment",
+      expected_revision: current.revision,
+      markdown: markdown + "\nAnother writer saved this.",
+    },
+  });
+  expect(update.ok()).toBe(true);
+  await page.getByRole("button", { name: "Save page", exact: true }).click();
+  await expect(
+    page.getByRole("heading", {
+      name: "This page changed while you were editing.",
+    }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Markdown editor")).toHaveValue(
+    markdown + "\nMy unsaved draft.",
+  );
+  await page
+    .getByRole("button", { name: "Use current revision as save base" })
+    .click();
+  await page
+    .getByLabel("Markdown editor")
+    .fill(markdown + "\nAnother writer saved this.\nMy merged draft.");
+  await page.getByRole("button", { name: "Save page", exact: true }).click();
+  await expect(
+    page.locator(".document").getByText(/My merged draft/),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Add knowledge", exact: true })
+    .click();
+  await page.getByText("Or paste source text", { exact: true }).click();
+  await page
+    .getByLabel("Source title", { exact: true })
+    .fill("Deployment guide");
+  await page
+    .getByLabel("Source text", { exact: true })
+    .fill("Run staging before production and record release ownership.");
+  await page
+    .getByRole("button", { name: "Synthesize text", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Review changes", exact: true })
+    .click({ timeout: 20000 });
+  await expect(
+    page.getByRole("heading", { name: "Review proposed changes" }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Accept reviewed changes", exact: true })
+    .click();
+  await expect(
+    page.locator(".job").getByText("completed", { exact: true }),
+  ).toBeVisible();
+});

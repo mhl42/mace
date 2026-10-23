@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+node_modules/
+frontend/dist/
+src/mace/static/
+playwright-report/
+test-results/
+.env
+*.sqlite*
+
+*.tsbuildinfo

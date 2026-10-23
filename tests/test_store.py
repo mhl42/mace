@@ -1,0 +1,307 @@
+import io
+import threading
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from mace import okf
+from mace.archives import export_project, import_project
+from mace.errors import MaceError
+from mace.store import Store
+from mace.util import token_count
+
+
+def test_revision_conflict_and_history(store, project, markdown):
+    p = store.write_page(project, "concepts/launch", markdown, None, create=True)
+    barrier = threading.Barrier(2)
+
+    def write(word):
+        barrier.wait()
+        try:
+            return store.write_page(project, "concepts/launch", markdown + word, p["revision"])
+        except MaceError as e:
+            return e.code
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(write, ["First", "Second"]))
+    assert results.count("REVISION_CONFLICT") == 1
+    history = store.history(project, "concepts/launch")["items"]
+    assert len(history) == 2
+    assert all(h["actor"] == "human:owner" for h in history)
+    latest = store.read_page(project, "concepts/launch")
+    restored = store.restore_revision(project, "concepts/launch", p["revision"], latest["revision"])
+    assert "custom_field: preserved" in restored["markdown"]
+    assert restored["protected"]
+
+
+def test_isolation_archive_and_idempotency(store, project, markdown):
+    other = store.create_project("Other")["id"]
+    a = store.write_page(project, "concepts/launch", markdown, None, create=True, key="a")
+    assert (
+        store.write_page(project, "concepts/launch", markdown, None, create=True, key="a")["revision"]
+        == a["revision"]
+    )
+    assert store.search(other, "staging")["items"] == []
+    with pytest.raises(MaceError, match="Page not found"):
+        store.read_page(other, "concepts/launch")
+    store.update_project(project, name="Renamed", archived=True)
+    assert store.project(project)["name"] == "Renamed"
+    with pytest.raises(MaceError, match="read-only"):
+        store.write_page(project, "concepts/no", markdown, None, create=True)
+    store.update_project(project, archived=False)
+    assert store.project(project)["id"] == project
+
+
+def test_external_edits_preserved_and_invalid_omitted(store, project, markdown):
+    p = store.write_page(project, "concepts/launch", markdown, None, create=True)
+    file = store.project_dir(project) / "wiki/concepts/launch.md"
+    file.write_text(markdown + "\nExternal change.")
+    with pytest.raises(MaceError) as e:
+        store.write_page(project, "concepts/launch", markdown + "overwrite", p["revision"])
+    assert e.value.code == "REVISION_CONFLICT"
+    assert "External change" in file.read_text()
+    assert any(
+        h["actor"] == "external:filesystem" for h in store.history(project, "concepts/launch")["items"]
+    )
+    file.write_text("---\ntype: [invalid]\n---\nBroken")
+    result = store.rescan(project)
+    assert result["items"][0]["id"] == "concepts/launch"
+    assert "invalid" in file.read_text()
+    assert store.search(project, "Broken")["items"] == []
+    with pytest.raises(MaceError):
+        export_project(store, project)
+
+
+def test_protected_automatic_change(store, project, markdown):
+    p = store.write_page(project, "concepts/launch", markdown, None, create=True)
+    with pytest.raises(MaceError, match="requires review"):
+        store.publish(
+            project,
+            {"concepts/launch": markdown + "Auto"},
+            {"concepts/launch": p["revision"]},
+            "mace",
+            "ingest",
+            automatic=True,
+        )
+    assert store.read_page(project, "concepts/launch")["revision"] == p["revision"]
+
+
+@pytest.mark.parametrize(
+    "cid",
+    ["../escape", "/tmp/escape", "concepts/../../bad", "concepts\\bad", "concepts//bad", "concepts/a.md"],
+)
+def test_path_rejection(store, project, markdown, cid):
+    with pytest.raises(MaceError):
+        store.write_page(project, cid, markdown, None, create=True)
+
+
+def test_symlink_rejection(store, project, markdown, tmp_path):
+    (store.project_dir(project) / "wiki/evil").symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(MaceError):
+        store.write_page(project, "evil/escape", markdown, None, create=True)
+
+
+def test_format_compatibility_and_verification():
+    meta, body = okf.parse(
+        '---\ntype: Unknown type\ntimestamp: 2025-01-01T00:00:00Z\nverified: {by: "human:alice", at: "2025-01-01T00:00:00Z"}\ncustom: {value: 7}\n---\nText',
+        "concept.md",
+    )
+    assert meta["custom"] == {"value": 7}
+    assert okf.parse(okf.render(meta, body), "concept.md")[0] == meta
+    assert "asserted provenance" in okf.warnings(meta)[0]
+    with pytest.raises(MaceError):
+        okf.parse("---\ntype: &a [*a]\n---\nBad", "bad.md")
+    with pytest.raises(MaceError):
+        okf.parse("---\ntype: Concept\n---\nIndex", "concepts/index.md")
+
+
+def test_move_updates_relative_links_sources_and_backlinks(store, project, markdown):
+    page = store.write_page(
+        project, "concepts/launch", markdown + "\n[Neighbor](neighbor.md)", None, create=True
+    )
+    store.write_page(
+        project,
+        "concepts/neighbor",
+        "---\ntype: Concept\nsources:\n- resource: launch.md\n---\n[Launch](launch.md)",
+        None,
+        create=True,
+    )
+    store.move(project, "concepts/launch", "concepts/deeper/launch", page["revision"])
+    neighbor = store.read_page(project, "concepts/neighbor")
+    assert "/concepts/deeper/launch.md" in neighbor["markdown"]
+    moved = store.read_page(project, "concepts/deeper/launch")
+    assert "/concepts/neighbor.md" in moved["markdown"]
+    assert "concepts/neighbor" in moved["backlinks"]
+    with pytest.raises(MaceError):
+        store.read_page(project, "concepts/launch")
+
+
+def test_context_budget_provenance_and_empty(store, project):
+    md = "---\ntype: Concept\ntitle: Deployment\nsources:\n- id: guide\n  resource: https://example.com/guide\n---\n# Deployment\n\nRun staging.[^guide]\n\n[^guide]: Guide section 3.\n"
+    store.write_page(project, "concepts/deploy", md, None, create=True)
+    result = store.context(project, "staging", 1024)
+    assert token_count(result) == result["token_count"] <= 1024
+    assert result["passages"][0]["sources"][0]["id"] == "guide"
+    assert "[^guide]" in result["passages"][0]["markdown"]
+    assert store.context(project, "zzunknown", 512)["passages"] == []
+    assert store.context(project, "staging", 512)["truncated"]
+
+
+def test_export_import_history_and_hashes(store, project, markdown):
+    p = store.write_page(project, "concepts/launch", markdown, None, create=True)
+    store.write_page(project, "concepts/launch", markdown + "New", p["revision"])
+    for full in (False, True):
+        archive, _ = export_project(store, project, full)
+        imported = import_project(store, archive)["project"]["id"]
+        assert imported != project
+        assert (
+            store.read_page(imported, "concepts/launch")["markdown"]
+            == store.read_page(project, "concepts/launch")["markdown"]
+        )
+        if full:
+            assert len(store.history(imported, "concepts/launch")["items"]) >= 2
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            assert not any("secret" in n or "state.sqlite" in n or "staging" in n for n in z.namelist())
+
+
+@pytest.mark.parametrize("name", ["../escape.md", "/tmp/escape.md", "wiki/../escape.md", "wiki\\escape.md"])
+def test_archive_escape(store, name):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(name, "---\ntype: Concept\n---\nBad")
+    with pytest.raises(MaceError):
+        import_project(store, buf.getvalue())
+    assert store.projects()["items"] == []
+
+
+def test_crash_recovery_rolls_forward_whole_change_set(tmp_path, markdown):
+    data = tmp_path / "recover"
+    s = Store(data)
+    pid = s.create_project("Recovery")["id"]
+    real_apply = s._apply
+
+    def fail_midway(root, record):
+        first = next(iter(record["after"]))
+        real_apply(root, {**record, "after": {first: record["after"][first]}})
+        raise RuntimeError("simulated process loss")
+
+    s._apply = fail_midway
+    with pytest.raises(RuntimeError):
+        s.publish(
+            pid,
+            {"concepts/a": markdown, "concepts/b": markdown},
+            {"concepts/a": None, "concepts/b": None},
+            "test",
+            "Atomic batch",
+        )
+    s.close()
+    reopened = Store(data)
+    assert reopened.read_page(pid, "concepts/a")["body"] == reopened.read_page(pid, "concepts/b")["body"]
+    assert "concepts/b" in reopened.read_page(pid, "index")["body"]
+    assert not list((reopened.project_dir(pid) / "journal").iterdir())
+    reopened.close()
+
+
+def test_second_process_refused(store):
+    with pytest.raises(MaceError, match="Another MACE"):
+        Store(store.root)
+
+
+def test_explicit_automatic_management_and_metadata_preservation(store, project, markdown):
+    page = store.write_page(project, "concepts/launch", markdown, None, create=True)
+    auto = store.set_protection(project, "concepts/launch", page["revision"], False)
+    assert not auto["protected"]
+    store.publish(
+        project,
+        {"concepts/launch": auto["markdown"] + "\nUpdated from evidence."},
+        {"concepts/launch": auto["revision"]},
+        "mace/0.1",
+        "Automatic update",
+        automatic=True,
+    )
+    assert "custom_field: preserved" in store.read_page(project, "concepts/launch")["markdown"]
+
+
+def test_external_race_is_preserved_during_publication(store, project, markdown):
+    page = store.write_page(project, "concepts/launch", markdown, None, create=True)
+    actual_apply = store._apply
+
+    def race(root, record):
+        (root / "wiki/concepts/launch.md").write_text(markdown + "\nConcurrent external edit")
+        actual_apply(root, record)
+
+    store._apply = race
+    store.write_page(project, "concepts/launch", markdown + "\nAccepted service edit", page["revision"])
+    preserved = list((store.project_dir(project) / "staging/external-conflicts").rglob("*.md"))
+    assert len(preserved) == 1
+    assert "Concurrent external edit" in preserved[0].read_text()
+
+
+def test_idempotency_rejects_reused_key_for_different_content(store, project, markdown):
+    store.write_page(project, "concepts/launch", markdown, None, create=True, key="request-one")
+    with pytest.raises(MaceError, match="Idempotency"):
+        store.write_page(
+            project, "concepts/launch", markdown + "Changed", None, create=True, key="request-one"
+        )
+
+
+@pytest.mark.parametrize(
+    "stage",
+    ["before_journal", "after_journal", "first_file", "all_files", "history", "before_index", "after_index"],
+)
+def test_process_death_at_publication_boundaries(tmp_path, markdown, stage):
+    import subprocess
+    import sys
+
+    data_dir = tmp_path / "kill-test"
+    initial = Store(data_dir)
+    pid = initial.create_project("Kill recovery")["id"]
+    initial.close()
+    script = r"""
+import os, sys
+from pathlib import Path
+import mace.store as module
+from mace.store import Store
+root, pid, stage = sys.argv[1:]
+s = Store(Path(root))
+real_write = module.atomic_write
+real_apply = s._apply
+real_index = s._index_changes
+
+def write(path, data):
+    if stage == 'before_journal' and path.parent.name == 'journal': os._exit(91)
+    real_write(path, data)
+    if stage == 'after_journal' and path.parent.name == 'journal': os._exit(91)
+    if stage == 'history' and path.parent.name == 'history': os._exit(91)
+
+def apply(root, record):
+    if stage == 'first_file':
+        first = next(iter(record['after']))
+        real_apply(root, {**record, 'after': {first: record['after'][first]}})
+        os._exit(91)
+    real_apply(root, record)
+    if stage == 'all_files': os._exit(91)
+
+def index(pid, changes):
+    if stage == 'before_index': os._exit(91)
+    real_index(pid, changes)
+    if stage == 'after_index': os._exit(91)
+
+module.atomic_write = write
+s._apply = apply
+s._index_changes = index
+md = '---\ntype: Concept\n---\nDurable evidence.'
+s.publish(pid, {'concepts/a': md, 'concepts/b': md}, {'concepts/a': None, 'concepts/b': None}, 'test', 'Crash transaction', key='crash')
+"""
+    result = subprocess.run([sys.executable, "-c", script, str(data_dir), pid, stage])
+    assert result.returncode == 91
+    recovered = Store(data_dir)
+    ids = {p["concept_id"] for p in recovered.pages(pid)["items"]}
+    if stage == "before_journal":
+        assert "concepts/a" not in ids and "concepts/b" not in ids
+    else:
+        assert {"concepts/a", "concepts/b"} <= ids
+        assert recovered.receipt(pid, "crash")
+        assert len(recovered.history(pid, "concepts/a")["items"]) == 1
+    recovered.close()

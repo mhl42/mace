@@ -1,41 +1,97 @@
 # MACE — Multi-Agent Context Engine
 
-MACE is a planned local service for building and maintaining project knowledge bases that people and AI agents can share. Documents and URLs become interconnected, source-backed Markdown wikis, accessible through a browser and a local MCP interface.
+A local knowledge workspace for people and AI agents. MACE turns captured documents and public URLs into a cited Markdown wiki, serves a browser workspace, and exposes the same project-scoped application services through MCP.
 
-**Status: specification draft. No application has been built yet.** Review [spec.md](./spec.md) before implementation begins.
+The implementation includes projects, protected manual edits, revision history, full-text search, bounded context packs, durable ingestion and review, OpenAI settings, revocable client tokens, and portable import/export. Runtime knowledge and credentials live outside this repository.
 
-## Planned MVP
+## Run locally
 
-- One user, multiple agent clients, and separately named projects.
-- A persistent localhost service with a browser UI and MCP endpoint.
-- Portable Markdown knowledge bases using the Open Knowledge Format.
-- File and URL ingestion with document extraction and OpenAI-assisted synthesis.
-- OpenAI API-key and model configuration through UI Settings; credentials remain server-side.
-- Wiki browsing, full-text search, citations, backlinks, and manual Markdown editing.
-- Revision history, conflict-safe agent writes, and protection for human-edited pages.
-- Project export/restore and a design that can later support multiple users and project permissions.
+Linux, Python 3.11+, and Node.js 22+ are required to build from source. The tested environment uses Python 3.14. OCR requires Tesseract with English language data; converters require `libseccomp2`.
 
-The proposed format baseline is [canonical OKF v0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/0b87c52c6ef999286c745e19998fdfcd03d5dbee/SPEC.md), with v0.1 read compatibility. The [OKF website guide](https://okf.md/spec/) currently describes v0.1 Draft.
+```bash
+# Ubuntu/Debian system prerequisites
+sudo apt-get install python3-venv tesseract-ocr tesseract-ocr-eng libseccomp2
 
-## Proposed architecture
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.lock
+.venv/bin/pip install --no-deps -e .
 
-Python/FastAPI provides the service and ingestion pipeline, React/TypeScript provides the UI, and the official Python MCP SDK provides agent access. Markdown files are the knowledge source of truth; SQLite holds operational state and rebuildable search indexes. The first supported service target is Linux on localhost.
+cd frontend
+npm ci
+npm run build
+cd ..
 
-Multiple agents share knowledge through MACE; the MVP does not require an agent-orchestration framework. Reading, search, and manual editing are local. LLM-assisted ingestion sends extracted source content and relevant project excerpts to OpenAI using the user's configured key.
+.venv/bin/mace serve
+```
 
-## Scope and limitations
+Open [the local workspace](http://127.0.0.1:7820). Enter the short-lived pairing code printed by the service. Reading, searching, writing, and exporting work without an OpenAI key. Configure a key and a Structured Outputs-capable model in **Settings & agents** to synthesize sources. The connection test makes a small billable API request.
 
-Document support is broad but explicit: the proposed MVP covers text/Markdown/HTML, PDF with OCR fallback, DOCX/PPTX/XLSX, CSV/JSON/XML, EPUB, and common document images. See the [format matrix and limits](./spec.md#61-document-and-url-coverage) for exclusions and failure behavior.
+Default data directory: `$XDG_DATA_HOME/mace`, or `~/.local/share/mace`. Override it with `--data-dir /absolute/path`. MACE refuses a public bind address and refuses runtime data inside a Git repository. One process may own a data directory.
 
-Cloud/VPS deployment, multi-user accounts and roles, embeddings, authenticated-site crawling, and audio/video transcription are future work. There are no installation or run commands available yet.
+```bash
+.venv/bin/mace serve --host 127.0.0.1 --port 7820 --data-dir /path/to/mace-data
+.venv/bin/mace pair --data-dir /path/to/mace-data
+```
 
-## Repository contents
+Pairing codes expire after ten minutes and work once. Sessions expire after 24 hours or service restart. `mace pair` obtains a fresh code over an owner-only local Unix socket.
 
-- [spec.md](./spec.md): Product scope, OKF storage, ingestion, UI, MCP contract, concurrency, architecture, security, acceptance criteria, and delivery sequence.
-- [README.md](./README.md): Project overview and current status.
+## Persistent Linux service
 
-The repository contains documentation only. Runtime knowledge bases, source uploads, API keys, and client credentials must remain outside the source repository when implementation begins.
+After building and installing into a persistent virtual environment:
 
-## Next step
+```bash
+.venv/bin/python scripts/install-user-service.py --start
+systemctl --user status mace
+.venv/bin/mace pair
+```
 
-Review and approve the specification. Application scaffolding, implementation, and deployment begin only after that review.
+The installer writes a user systemd unit with restart-on-failure, owner-only file creation, and a writable data directory. It does not require an open terminal. User services normally stop after logout; enable user lingering through your system administrator if the service must survive logout or start before login. For a custom data location, pass the same `--data-dir` to both commands. Stop with `systemctl --user stop mace`.
+
+## Connect agents
+
+Create a token in **Settings & agents**. Use the displayed endpoint (normally `http://127.0.0.1:7820/mcp`) with Streamable HTTP and the header:
+
+```text
+Authorization: Bearer YOUR_CLIENT_TOKEN
+```
+
+Read-only is the default. Write-enabled clients can ingest sources and create/update cited concepts. Tokens are displayed once, stored only as hashes, and checked on every MCP request. OpenAI credentials are never MCP credentials.
+
+The pinned official Python SDK is **mcp 2.3.0**. Tests cover **2026-07-28** discovery/calls and **2025-11-25** initialization/tools/resources. Each project-scoped call requires `project_id`; there is no global current project. See [the protocol and storage notes](docs/architecture.md).
+
+## Documents and retrieval
+
+The tested converters cover TXT, Markdown, HTML, text PDF, scanned PDF, DOCX, PPTX including notes, XLSX, CSV, JSON, XML, EPUB in spine order, and PNG/JPEG/TIFF OCR. Extraction runs in a separate process with kernel-enforced network denial and CPU, memory, time, and output limits. Office formulas and macros are never executed. See [validation and limitations](docs/validation.md) for the fixture coverage and release checks.
+
+Sources publish with their concepts after validation. Conflicts and protected pages require review; rejected or cancelled work leaves the wiki unchanged. Source-library replacement uploads retain the source ID and previous captures. Public URL refreshes retain older versions; identical completed content is reused. Manual edits protect concepts by default; the page toolbar can explicitly permit automatic edits again.
+
+Context uses **byte-v1**, an offline deterministic tokenizer with one token per UTF-8 byte. The complete compact JSON result, including provenance and token-count fields, is measured. Budgets are intentionally conservative and do not represent an LLM's tokenizer. Context defaults to 8,000 tokens, caps at 32,000, and reports truncation. Normalized source and configured input budgets also use byte-v1; output usage uses provider tokens.
+
+Local limits can be overridden before startup with `MACE_MAX_INPUT_MIB`, `MACE_BATCH_ITEMS`, `MACE_PDF_PAGES`, `MACE_FETCH_SECONDS`, `MACE_REDIRECTS`, `MACE_EXTRACT_SECONDS`, and `MACE_SOURCE_TOKENS`. Defaults are 50, 20, 200, 60, 5, 300, and 100000 respectively. Values are bounded and validated at startup. Browser upload hints and server checks use the configured values. Use a systemd user-unit environment override for persistent configuration.
+
+## Backups and portability
+
+Export an OKF bundle for portable Markdown and captured assets, or a full project ZIP to include project metadata and revision history. Imports validate paths, expansion limits, frontmatter, and archive hashes before activation. Imports receive fresh project IDs. Unknown OKF metadata/types and v0.1 content are preserved; broken links produce warnings.
+
+For an operational backup, stop MACE and copy the **entire data directory**, including SQLite. The search index is rebuildable; jobs and hashed client records are not disposable. Project exports exclude global settings, API keys, client credentials, and in-flight jobs. Keep operational backups private.
+
+## Development and checks
+
+```bash
+.venv/bin/pytest -q
+.venv/bin/ruff check src tests scripts
+.venv/bin/ruff format --check src tests scripts
+cd frontend
+npm run build
+npx playwright install chromium
+npm run test:e2e
+cd ..
+.venv/bin/python scripts/benchmark.py
+.venv/bin/python -m build --no-isolation
+```
+
+The wheel includes the built browser assets; installed usage needs only Python, the declared dependencies, and OCR system packages. Rebuild the frontend before building the wheel. CI runs storage, API, MCP, ingestion, converter, and browser tests with a deterministic mock synthesis provider. No live-model call is part of the default checks.
+
+- [Specification](spec.md)
+- [Architecture and recovery](docs/architecture.md)
+- [Validation, support, and remaining release checks](docs/validation.md)

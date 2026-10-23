@@ -1,8 +1,8 @@
 # MACE — Multi-Agent Context Engine
 
-**MVP specification · Draft for review · 2026-10-23**
+**MVP specification · Implementation baseline · 2026-10-23**
 
-**Implementation gate:** This repository currently contains planning documents only. Review and approve this specification before application scaffolding, dependency installation, implementation, or deployment begins.
+**Implementation authorization:** The owner requested implementation on 2026-10-23. The application is now implemented in this repository. See [implementation notes](docs/architecture.md) for concrete dependency versions, conservative byte-v1 budgets, native converter choices, and initial limits, and [validation](docs/validation.md) for tested coverage and remaining release checks. This specification remains the target behavior; implementation does not imply every release acceptance criterion has been independently certified.
 
 ## 1. Purpose
 
@@ -296,7 +296,7 @@ Use a modular monolith: one service process with a bounded durable job worker an
 
 Separate modules by responsibility: project registry, OKF store/validator, source capture/extraction, synthesis provider, change-set publication/history, search/context retrieval, credentials/policy, and transport adapters. UI and MCP must call the same application services, not maintain separate write paths. No Redis, hosted vector database, or distributed workflow engine is required for the MVP.
 
-Proposed installed interface: `mace serve --host 127.0.0.1 --port 7820 --data-dir <path>`. This is a future command, not available in this repository yet. Provide a Linux user-level systemd service and a documented foreground mode. The service must run without an open terminal after installation, recover after process restart, and retain its configured data location. A packaged container can follow after the native service works; cloud deployment is not part of this phase.
+Proposed installed interface: `mace serve --host 127.0.0.1 --port 7820 --data-dir <path>`. This command is implemented; installation steps are in README.md. Provide a Linux user-level systemd service and a documented foreground mode. The service must run without an open terminal after installation, recover after process restart, and retain its configured data location. A packaged container can follow after the native service works; cloud deployment is not part of this phase.
 
 ## 12. Security and future access control
 
@@ -349,7 +349,7 @@ Use unit tests for storage/format rules and retrieval budgeting, integration tes
 4. **Agent access:** MCP adapters, context packs, client capabilities, and multi-client concurrency verification.
 5. **Release readiness:** Failure recovery, security/format fixtures, performance measurement, packaging, and operational documentation.
 
-These are delivery milestones, not permission to start implementation. The next action is specification review.
+Implementation was authorized by the owner. The milestones above organize delivery and release validation.
 
 ## 15. Review points
 
