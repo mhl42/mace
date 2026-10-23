@@ -118,3 +118,7 @@ The wheel includes the built browser assets; installed usage needs only Python, 
 - [Specification](spec.md)
 - [Architecture and recovery](docs/architecture.md)
 - [Validation, support, and remaining release checks](docs/validation.md)
+
+## License
+
+Copyright (c) 2026 [Mostly Harmless](https://mhl42.ai). Licensed under the [MIT License](LICENSE).
