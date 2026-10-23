@@ -25,6 +25,8 @@ import {
   X,
 } from "lucide-react";
 import { api, allItems, ApiError, setCsrf } from "./api";
+import agentConnectionsGuide from "../../docs/agent-connections.md?raw";
+import ingestionGuide from "../../docs/ingestion.md?raw";
 import "./style.css";
 
 type Project = {
@@ -52,6 +54,12 @@ type Page = {
   protected: boolean;
 };
 type View = "projects" | "wiki" | "ingest" | "sources" | "settings";
+// Responses API + Structured Outputs support checked against OpenAI docs, 2026-10-23.
+const synthesisModels = [
+  { id: "gpt-5.6-terra", label: "GPT-5.6 Terra (recommended)" },
+  { id: "gpt-5.4-mini", label: "GPT-5.4 Mini (lower cost)" },
+  { id: "gpt-6-astra", label: "GPT-6 Astra" },
+];
 const fmtDate = (v: string) =>
   new Date(v).toLocaleString(undefined, {
     dateStyle: "medium",
@@ -1152,6 +1160,16 @@ function App() {
                 manual editing stay local.
               </span>
             </div>
+            <details className="panel connection-guide">
+              <summary>
+                Ingestion guide: sources, browser and MCP workflows
+              </summary>
+              <div className="document-body prose">
+                <Markdown remarkPlugins={[remarkGfm]}>
+                  {ingestionGuide}
+                </Markdown>
+              </div>
+            </details>
             <div className="intake-grid">
               <section
                 className="panel dropzone"
@@ -1550,14 +1568,34 @@ function App() {
                 </label>
                 <label>
                   Synthesis model
-                  <input
+                  <select
                     value={settings.model}
                     onChange={(e) =>
                       setSettings({ ...settings, model: e.target.value })
                     }
-                    placeholder="Enter a model that supports Structured Outputs"
-                  />
+                    aria-describedby="synthesis-model-help"
+                  >
+                    <option value="">Choose a synthesis model</option>
+                    {settings.model &&
+                      !synthesisModels.some(
+                        (model) => model.id === settings.model,
+                      ) && (
+                        <option value={settings.model}>
+                          {settings.model} (saved model)
+                        </option>
+                      )}
+                    {synthesisModels.map((model) => (
+                      <option key={model.id} value={model.id}>
+                        {model.label}
+                      </option>
+                    ))}
+                  </select>
                 </label>
+                <p id="synthesis-model-help" className="muted small">
+                  Choose a model, save settings, then test the saved connection
+                  to confirm your API key has access. This selects MACE’s
+                  synthesis model; connected agents choose their own models.
+                </p>
                 <div className="two-columns">
                   <label>
                     Input budget (byte-v1 tokens)
@@ -1650,6 +1688,17 @@ function App() {
                 Create a separate credential for each agent. Read-only access is
                 the default.
               </p>
+              <details className="connection-guide">
+                <summary>
+                  Connection setup: Claude, Codex, Pi, OpenCode, and other
+                  agents
+                </summary>
+                <div className="document-body prose">
+                  <Markdown remarkPlugins={[remarkGfm]}>
+                    {agentConnectionsGuide}
+                  </Markdown>
+                </div>
+              </details>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();

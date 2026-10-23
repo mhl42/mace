@@ -53,7 +53,7 @@ MACE runs as a local Python service with a browser interface on Intel and Apple 
    .venv/bin/mace serve
    ```
 
-   Open [http://127.0.0.1:7820](http://127.0.0.1:7820) and enter the pairing code printed in Terminal. Leave that terminal running; Ctrl-C stops MACE. Reading, manual editing, search, and export work without an API key. To synthesize imported sources, enter your OpenAI key and model under **Settings & agents**. The connection test makes a small billable request.
+   Open [http://127.0.0.1:7820](http://127.0.0.1:7820) and enter the pairing code printed in Terminal. Leave that terminal running; Ctrl-C stops MACE. Reading, manual editing, search, and export work without an API key. To synthesize imported sources, enter your OpenAI key and choose a model from the dropdown under **Settings & agents**. Save settings before testing the connection. The connection test makes a small billable request.
 
 ## Data and pairing
 
@@ -128,3 +128,5 @@ TMPDIR=/tmp PYTEST_ADDOPTS="--basetemp=/tmp/mace-tests" ./scripts/check.sh
 ```
 
 The short test directory avoids macOS Unix socket path limits. Pytest clears `/tmp/mace-tests` for each run; reserve it for these tests. The checks include real converter/OCR execution, network-denial probes for the converter and its children, API/MCP tests, browser journeys, and wheel packaging. They do not call a paid model or install a background service.
+
+For next steps, see [agent connections](agent-connections.md) and [adding sources and knowledge](ingestion.md).

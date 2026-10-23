@@ -4,7 +4,7 @@ Validated on Linux on 2026-10-23 with Python 3.14.4, Node.js 22.23.1, the pinned
 
 ## Automated coverage
 
-**93 backend tests and two browser journeys passed.** The backend suite covers:
+**93 backend tests and three browser journeys passed.** The backend suite covers:
 
 - Project naming, identity, archive/unarchive, restart persistence, and isolated page/source/job/search/context retrieval.
 - Exact-byte optimistic revisions, simultaneous competing writers, history/restore, explicit page protection, idempotency, moves, relative links, and provenance preservation.
@@ -19,7 +19,7 @@ Validated on Linux on 2026-10-23 with Python 3.14.4, Node.js 22.23.1, the pinned
 - DNS answers containing private addresses, pinned numeric connections, public-to-private redirects, oversized transfers, compressed-response rejection, and converter kernel-level network denial.
 - Platform-specific data defaults, missing macOS isolation failing closed, LaunchAgent plist round-tripping with paths containing spaces, mocked service install/reload, and network denial inherited by converter children. Native macOS checks are configured in CI but have not run in this workspace.
 
-Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover pairing, projects, manual create/edit/preview, search, history restore, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, and a 390-pixel viewport without horizontal overflow.
+Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover pairing, projects, manual create/edit/preview, search, history restore, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, a 390-pixel viewport without horizontal overflow, synthesis-model selection and persistence, preservation of previously saved model IDs, and the bundled client connection guide.
 
 `ruff check`, `ruff format --check`, TypeScript compilation, Vite production build, and Python wheel/sdist builds are included. The built wheel contains the UI assets; a separate installed-wheel smoke check passed for backend startup, asset serving, pairing, and the project API. CI is configured in `.github/workflows/ci.yml`; remote CI execution is not claimed.
 

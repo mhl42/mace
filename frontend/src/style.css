@@ -1032,6 +1032,24 @@ code {
 .text-intake form {
   padding-top: 20px;
 }
+.connection-guide {
+  margin-bottom: 24px;
+  min-width: 0;
+}
+.connection-guide summary {
+  cursor: pointer;
+  color: #426d47;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.connection-guide .document-body {
+  margin-top: 24px;
+}
+.connection-guide table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
 .quiet-empty {
   text-align: center;
   border: 1px dashed var(--line);

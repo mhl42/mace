@@ -42,7 +42,7 @@ cd ..
 .venv/bin/mace serve
 ```
 
-Open [the local workspace](http://127.0.0.1:7820). Enter the short-lived pairing code printed by the service. Reading, searching, writing, and exporting work without an OpenAI key. Configure a key and a Structured Outputs-capable model in **Settings & agents** to synthesize sources. The connection test makes a small billable API request.
+Open [the local workspace](http://127.0.0.1:7820). Enter the short-lived pairing code printed by the service. Reading, searching, writing, and exporting work without an OpenAI key. Configure an OpenAI key and choose a synthesis model from the dropdown in **Settings & agents** to synthesize sources. Save settings, then test the saved connection to confirm model access. The connection test makes a small billable API request.
 
 Default data directory: `~/Library/Application Support/MACE` on macOS and `~/.local/share/mace` on Linux. Setting `$XDG_DATA_HOME` selects `$XDG_DATA_HOME/mace` on either platform. Override it with `--data-dir /absolute/path`. MACE refuses a public bind address and refuses runtime data inside a Git repository. One process may own a data directory.
 
@@ -68,6 +68,8 @@ On Linux, the installer writes a user systemd unit with restart-on-failure, owne
 
 ## Connect agents
 
+See the [client connection guide](docs/agent-connections.md) for Claude Code/Desktop, Codex, Pi, OpenCode, and other MCP clients, with configuration examples and troubleshooting. It is also available under **Settings & agents → Connection setup** in the app.
+
 Create a token in **Settings & agents**. Use the displayed endpoint (normally `http://127.0.0.1:7820/mcp`) with Streamable HTTP and the header:
 
 ```text
@@ -79,6 +81,8 @@ Read-only is the default. Write-enabled clients can ingest sources and create/up
 The pinned official Python SDK is **mcp 2.3.0**. Tests cover **2026-07-28** discovery/calls and **2025-11-25** initialization/tools/resources. Each project-scoped call requires `project_id`; there is no global current project. See [the protocol and storage notes](docs/architecture.md).
 
 ## Documents and retrieval
+
+See [adding sources and knowledge](docs/ingestion.md) for browser and MCP intake, supported source types, direct agent-written pages, import bundles, limits, and which workflow uses MACE’s OpenAI key. The same guide is available on the **Add knowledge** screen.
 
 The tested converters cover TXT, Markdown, HTML, text PDF, scanned PDF, DOCX, PPTX including notes, XLSX, CSV, JSON, XML, EPUB in spine order, and PNG/JPEG/TIFF OCR. Extraction runs in a separate process with kernel-enforced network denial and CPU, time, and output limits. Linux additionally enforces a 1.5-GiB address-space limit; macOS has no equivalent hard memory cap in this implementation. Office formulas and macros are never executed. See [validation and limitations](docs/validation.md) for the fixture coverage and release checks.
 

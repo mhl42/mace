@@ -227,3 +227,82 @@ test("stale browser draft stays intact and protected ingestion opens review", as
     page.locator(".job").getByText("completed", { exact: true }),
   ).toBeVisible();
 });
+
+test("model selection persists and keeps a previously configured model available", async ({
+  page,
+}) => {
+  await pair(page);
+  // Simulate an installation that already saved a snapshot outside the shortlist.
+  await page.route("**/api/settings", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), model: "existing-model-snapshot" },
+    });
+  });
+  await page
+    .getByRole("button", { name: "Settings & agents", exact: true })
+    .click();
+  const model = page.getByRole("combobox", {
+    name: "Synthesis model",
+    exact: true,
+  });
+  await expect(model).toHaveValue("existing-model-snapshot");
+  await expect(model.locator("option:checked")).toHaveText(
+    "existing-model-snapshot (saved model)",
+  );
+  await page.unroute("**/api/settings");
+  await page
+    .getByRole("button", { name: "Save settings", exact: true })
+    .click();
+  await expect(
+    page.getByText("Settings saved.", { exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await page
+    .getByRole("button", { name: "Settings & agents", exact: true })
+    .click();
+  await expect(model).toHaveValue("existing-model-snapshot");
+  await model.selectOption({ label: "GPT-5.6 Terra (recommended)" });
+  await page
+    .getByRole("button", { name: "Save settings", exact: true })
+    .click();
+  await expect(
+    page.getByText("Settings saved.", { exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await page
+    .getByRole("button", { name: "Settings & agents", exact: true })
+    .click();
+  await expect(model).toHaveValue("gpt-5.6-terra");
+  await expect(model.locator("option")).toHaveCount(4);
+  await page
+    .getByText(
+      "Connection setup: Claude, Codex, Pi, OpenCode, and other agents",
+      { exact: true },
+    )
+    .click();
+  for (const name of [
+    "Claude Code",
+    "Claude Desktop",
+    "Codex app and CLI",
+    "Pi coding agent",
+    "OpenCode",
+    "Other agent clients",
+  ]) {
+    await expect(
+      page.getByRole("heading", { name, exact: true }),
+    ).toBeVisible();
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+  await page.screenshot({
+    path: "/tmp/mace-model-and-connections.png",
+    fullPage: true,
+  });
+});
