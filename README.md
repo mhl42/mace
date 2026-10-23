@@ -1,6 +1,8 @@
 # MACE — Multi-Agent Context Engine
 
-A local knowledge workspace for people and AI agents. MACE turns captured documents and public URLs into a cited Markdown wiki, serves a browser workspace, and exposes the same project-scoped application services through MCP.
+MACE is a local, single-user MVP for sharing context between AI agents such as Claude Code, Pi, and Codex. It gives those agents a common knowledge workspace, so you can carry context between tools without repeatedly copying it into each one. It also organizes that knowledge logically by project in a cited Markdown wiki that humans can browse, search, and edit.
+
+MACE turns captured documents and public URLs into wiki pages, serves a browser workspace, and exposes the same project-scoped application services through MCP.
 
 The implementation includes projects, protected manual edits, revision history, full-text search, bounded context packs, durable ingestion and review, OpenAI settings, revocable client tokens, and portable import/export. Runtime knowledge and credentials live outside this repository.
 
