@@ -10,6 +10,7 @@ import pytest
 
 from mace.archives import import_project
 from mace.errors import MaceError
+from mace.extract import converter_command
 from mace.fetch import PublicResolver
 from mace.util import dumps
 
@@ -36,11 +37,22 @@ async def test_resolver_returns_pinned_numeric_destinations(monkeypatch):
     assert result[0]["flags"] == socket.AI_NUMERICHOST
 
 
-def test_kernel_denies_converter_network():
-    code = "from mace.extract import sandbox_limits; sandbox_limits(); import socket; socket.socket()"
-    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+@pytest.mark.parametrize("child", [False, True])
+def test_kernel_denies_converter_network(child):
+    # The listener proves a refusal came from isolation, not an unreachable host.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        probe = f"import socket; socket.create_connection({listener.getsockname()!r}, timeout=2)"
+        if child:
+            probe = (
+                "import subprocess, sys; "
+                f"sys.exit(subprocess.run([sys.executable, '-c', {probe!r}]).returncode)"
+            )
+        code = "from mace.extract import sandbox_limits; sandbox_limits(); " + probe
+        p = subprocess.run(converter_command([sys.executable, "-c", code]), capture_output=True, text=True)
     assert p.returncode != 0
-    assert "PermissionError" in p.stderr
+    assert "PermissionError" in p.stderr, p.stderr
 
 
 def test_archive_tamper_and_symlinks(store):

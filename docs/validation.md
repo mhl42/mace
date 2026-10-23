@@ -1,10 +1,10 @@
 # Validation and release status
 
-Validated on 2026-10-23 with Python 3.14.4, Node.js 22.23.1, the pinned `requirements.lock`, and `frontend/package-lock.json`. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key was used and no paid synthesis call was made.
+Validated on Linux on 2026-10-23 with Python 3.14.4, Node.js 22.23.1, the pinned `requirements.lock`, and `frontend/package-lock.json`. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key was used and no paid synthesis call was made.
 
 ## Automated coverage
 
-**84 backend tests and two browser journeys passed.** The backend suite covers:
+**93 backend tests and two browser journeys passed.** The backend suite covers:
 
 - Project naming, identity, archive/unarchive, restart persistence, and isolated page/source/job/search/context retrieval.
 - Exact-byte optimistic revisions, simultaneous competing writers, history/restore, explicit page protection, idempotency, moves, relative links, and provenance preservation.
@@ -17,6 +17,7 @@ Validated on 2026-10-23 with Python 3.14.4, Node.js 22.23.1, the pinned `require
 - Durable ingestion, content deduplication, immutable replacement source versions, protected-page review, cancellation, invalid provenance, saved-proposal reuse, and explicit retry after an unknown provider outcome.
 - Mocked Responses API requests with the configured model, schema, official endpoint, no tools, `store=false`, bounded retries, refusal/incomplete handling, and sanitized provider errors.
 - DNS answers containing private addresses, pinned numeric connections, public-to-private redirects, oversized transfers, compressed-response rejection, and converter kernel-level network denial.
+- Platform-specific data defaults, missing macOS isolation failing closed, LaunchAgent plist round-tripping with paths containing spaces, mocked service install/reload, and network denial inherited by converter children. Native macOS checks are configured in CI but have not run in this workspace.
 
 Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover pairing, projects, manual create/edit/preview, search, history restore, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, and a 390-pixel viewport without horizontal overflow.
 
@@ -58,6 +59,7 @@ The raw measured result is retained in `docs/benchmark.json`. These are applicat
 ## Remaining release validation and deliberate limits
 
 - Run an explicitly authorized live-model smoke test and review grounded synthesis for overlapping and contradictory real sources. Mock tests prove pipeline behavior and validation, not model factual quality.
+- Run the new macOS CI matrix (Apple Silicon and Intel) and exercise the LaunchAgent on a real desktop, including login/logout, Homebrew OCR discovery, and default data paths with spaces. The macOS branches and generated plist are covered by platform tests on Linux; native macOS execution is not verified in this workspace. macOS extraction requires the deprecated but OS-provided `sandbox-exec`; it fails closed if unavailable and has no hard address-space cap.
 - Exercise the user systemd installer on the intended Linux desktop, including logout/boot behavior. The foreground service and packaged UI are tested; a persistent user daemon was not installed on this machine.
 - Run public-internet page/document captures against a reviewed live corpus. Redirect/DNS/transfer controls are tested deterministically; online website availability and extraction quality vary.
 - Broaden the document corpus, accessibility/browser matrix, crash campaigns, and concurrent-load measurements before general release.

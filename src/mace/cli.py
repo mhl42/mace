@@ -1,13 +1,18 @@
 import argparse
 import os
 import socket
+import sys
 from pathlib import Path
 
 from .errors import MaceError
 
 
 def default_data_dir():
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "mace"
+    if os.environ.get("XDG_DATA_HOME"):
+        return Path(os.environ["XDG_DATA_HOME"]) / "mace"
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/MACE"
+    return Path.home() / ".local/share/mace"
 
 
 def main():

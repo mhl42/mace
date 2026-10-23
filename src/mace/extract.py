@@ -60,9 +60,16 @@ MIMES = {
 
 def sandbox_limits():
     resource.setrlimit(resource.RLIMIT_CPU, (max(1, EXTRACT_SECONDS - 20), max(1, EXTRACT_SECONDS - 20)))
-    resource.setrlimit(resource.RLIMIT_AS, (1536 * 1024**2, 1536 * 1024**2))
+    # Darwin does not provide Linux's enforceable virtual-address-space limit.
+    if sys.platform == "linux":
+        resource.setrlimit(resource.RLIMIT_AS, (1536 * 1024**2, 1536 * 1024**2))
     resource.setrlimit(resource.RLIMIT_FSIZE, (8 * 1024**2, 8 * 1024**2))
     resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
+    if sys.platform == "darwin":
+        # Applied before Python starts by converter_command; inherited by OCR.
+        return
+    if sys.platform != "linux":
+        raise MaceError("EXTRACTION_UNAVAILABLE", "Isolated converters require Linux or macOS.")
     # Kernel-enforced network denial inherited by OCR children; fail closed if unavailable.
     library = ctypes.util.find_library("seccomp")
     if not library:
@@ -86,6 +93,20 @@ def sandbox_limits():
             raise MaceError("EXTRACTION_UNAVAILABLE", "Kernel denied converter isolation.")
     finally:
         lib.seccomp_release(ctx)
+
+
+def converter_command(command):
+    if sys.platform == "darwin":
+        sandbox = "/usr/bin/sandbox-exec"
+        if not os.access(sandbox, os.X_OK):
+            raise MaceError(
+                "EXTRACTION_UNAVAILABLE",
+                "macOS document extraction requires /usr/bin/sandbox-exec. Network isolation is unavailable.",
+            )
+        return [sandbox, "-p", "(version 1)(allow default)(deny network*)", *command]
+    if sys.platform != "linux":
+        raise MaceError("EXTRACTION_UNAVAILABLE", "Isolated converters require Linux or macOS.")
+    return command
 
 
 def html_text(data):
@@ -117,7 +138,8 @@ def ocr(image, warnings):
     if not shutil.which("tesseract"):
         raise MaceError(
             "EXTRACTION_UNAVAILABLE",
-            "OCR requires Tesseract. Install tesseract-ocr and an OCR language pack.",
+            "OCR requires Tesseract with English data. On macOS run 'brew install tesseract'; "
+            "on Debian/Ubuntu install tesseract-ocr and tesseract-ocr-eng.",
         )
     with tempfile.TemporaryDirectory(prefix="mace-ocr-") as tmp:
         path = Path(tmp) / "page.png"
@@ -261,15 +283,13 @@ async def extract(data, filename, mime=""):
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "LANG": "C.UTF-8",
             "HOME": tmp,
+            "TMPDIR": tmp,
             "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
         }
         env.update({name: os.environ[name] for name in CONVERTER_ENV if name in os.environ})
         with output.open("wb") as out:
             proc = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-m",
-                "mace.extract",
-                str(source),
+                *converter_command([sys.executable, "-m", "mace.extract", str(source)]),
                 stdout=out,
                 stderr=asyncio.subprocess.DEVNULL,
                 env=env,

@@ -6,13 +6,31 @@ The implementation includes projects, protected manual edits, revision history, 
 
 ## Run locally
 
-Linux, Python 3.11+, and Node.js 22+ are required to build from source. The tested environment uses Python 3.14. OCR requires Tesseract with English language data; converters require `libseccomp2`.
+Linux or macOS, Python 3.11+, and Node.js 22+ are required to build from source. Python 3.14 is used in CI. OCR requires Tesseract with English language data. Linux converters require `libseccomp2`; macOS uses the built-in `/usr/bin/sandbox-exec`. See the [macOS setup guide](docs/macos-setup.md) for Apple Silicon and Intel installation, background startup, and troubleshooting.
+
+### macOS prerequisites
+
+Install [Homebrew](https://brew.sh/) first, then run:
+
+```bash
+brew install python@3.14 node@22 tesseract
+export PATH="$(brew --prefix node@22)/bin:$PATH"
+python3.14 -m venv .venv
+```
+
+### Ubuntu/Debian prerequisites
 
 ```bash
 # Ubuntu/Debian system prerequisites
 sudo apt-get install python3-venv tesseract-ocr tesseract-ocr-eng libseccomp2
-
 python3 -m venv .venv
+```
+
+### Install and start (both platforms)
+
+Run from the repository directory after creating the virtual environment above:
+
+```bash
 .venv/bin/pip install -r requirements.lock
 .venv/bin/pip install --no-deps -e .
 
@@ -26,7 +44,7 @@ cd ..
 
 Open [the local workspace](http://127.0.0.1:7820). Enter the short-lived pairing code printed by the service. Reading, searching, writing, and exporting work without an OpenAI key. Configure a key and a Structured Outputs-capable model in **Settings & agents** to synthesize sources. The connection test makes a small billable API request.
 
-Default data directory: `$XDG_DATA_HOME/mace`, or `~/.local/share/mace`. Override it with `--data-dir /absolute/path`. MACE refuses a public bind address and refuses runtime data inside a Git repository. One process may own a data directory.
+Default data directory: `~/Library/Application Support/MACE` on macOS and `~/.local/share/mace` on Linux. Setting `$XDG_DATA_HOME` selects `$XDG_DATA_HOME/mace` on either platform. Override it with `--data-dir /absolute/path`. MACE refuses a public bind address and refuses runtime data inside a Git repository. One process may own a data directory.
 
 ```bash
 .venv/bin/mace serve --host 127.0.0.1 --port 7820 --data-dir /path/to/mace-data
@@ -35,17 +53,18 @@ Default data directory: `$XDG_DATA_HOME/mace`, or `~/.local/share/mace`. Overrid
 
 Pairing codes expire after ten minutes and work once. Sessions expire after 24 hours or service restart. `mace pair` obtains a fresh code over an owner-only local Unix socket.
 
-## Persistent Linux service
+## Persistent background service
 
-After building and installing into a persistent virtual environment:
+After building and installing into a persistent virtual environment, stop any foreground MACE process with Ctrl-C. Run the installer as your normal user (without `sudo`):
 
 ```bash
 .venv/bin/python scripts/install-user-service.py --start
-systemctl --user status mace
 .venv/bin/mace pair
 ```
 
-The installer writes a user systemd unit with restart-on-failure, owner-only file creation, and a writable data directory. It does not require an open terminal. User services normally stop after logout; enable user lingering through your system administrator if the service must survive logout or start before login. For a custom data location, pass the same `--data-dir` to both commands. Stop with `systemctl --user stop mace`.
+On macOS, the installer writes `~/Library/LaunchAgents/local.mace.plist` and starts MACE at login. Check it with `launchctl print "gui/$(id -u)/local.mace"`. The service stops at logout; see the [macOS guide](docs/macos-setup.md#background-service-optional) for logs, restart, and uninstall commands.
+
+On Linux, the installer writes a user systemd unit with restart-on-failure, owner-only file creation, and a writable data directory. It does not require an open terminal. User services normally stop after logout; enable user lingering through your system administrator if the service must survive logout or start before login. For a custom data location, pass the same `--data-dir` to both commands. Check status with `systemctl --user status mace`; stop with `systemctl --user stop mace`.
 
 ## Connect agents
 
@@ -61,13 +80,13 @@ The pinned official Python SDK is **mcp 2.3.0**. Tests cover **2026-07-28** disc
 
 ## Documents and retrieval
 
-The tested converters cover TXT, Markdown, HTML, text PDF, scanned PDF, DOCX, PPTX including notes, XLSX, CSV, JSON, XML, EPUB in spine order, and PNG/JPEG/TIFF OCR. Extraction runs in a separate process with kernel-enforced network denial and CPU, memory, time, and output limits. Office formulas and macros are never executed. See [validation and limitations](docs/validation.md) for the fixture coverage and release checks.
+The tested converters cover TXT, Markdown, HTML, text PDF, scanned PDF, DOCX, PPTX including notes, XLSX, CSV, JSON, XML, EPUB in spine order, and PNG/JPEG/TIFF OCR. Extraction runs in a separate process with kernel-enforced network denial and CPU, time, and output limits. Linux additionally enforces a 1.5-GiB address-space limit; macOS has no equivalent hard memory cap in this implementation. Office formulas and macros are never executed. See [validation and limitations](docs/validation.md) for the fixture coverage and release checks.
 
 Sources publish with their concepts after validation. Conflicts and protected pages require review; rejected or cancelled work leaves the wiki unchanged. Source-library replacement uploads retain the source ID and previous captures. Public URL refreshes retain older versions; identical completed content is reused. Manual edits protect concepts by default; the page toolbar can explicitly permit automatic edits again.
 
 Context uses **byte-v1**, an offline deterministic tokenizer with one token per UTF-8 byte. The complete compact JSON result, including provenance and token-count fields, is measured. Budgets are intentionally conservative and do not represent an LLM's tokenizer. Context defaults to 8,000 tokens, caps at 32,000, and reports truncation. Normalized source and configured input budgets also use byte-v1; output usage uses provider tokens.
 
-Local limits can be overridden before startup with `MACE_MAX_INPUT_MIB`, `MACE_BATCH_ITEMS`, `MACE_PDF_PAGES`, `MACE_FETCH_SECONDS`, `MACE_REDIRECTS`, `MACE_EXTRACT_SECONDS`, and `MACE_SOURCE_TOKENS`. Defaults are 50, 20, 200, 60, 5, 300, and 100000 respectively. Values are bounded and validated at startup. Browser upload hints and server checks use the configured values. Use a systemd user-unit environment override for persistent configuration.
+Local limits can be overridden before startup with `MACE_MAX_INPUT_MIB`, `MACE_BATCH_ITEMS`, `MACE_PDF_PAGES`, `MACE_FETCH_SECONDS`, `MACE_REDIRECTS`, `MACE_EXTRACT_SECONDS`, and `MACE_SOURCE_TOKENS`. Defaults are 50, 20, 200, 60, 5, 300, and 100000 respectively. Values are bounded and validated at startup. Browser upload hints and server checks use the configured values. For persistent configuration, use a systemd user-unit environment override on Linux or the LaunchAgent’s `EnvironmentVariables` dictionary on macOS, then restart the service.
 
 ## Backups and portability
 

@@ -47,7 +47,7 @@ The provider uses the official OpenAI Responses API, schema-constrained output, 
 
 Manual edits protect pages. Accepting a reviewed change also protects it. Imported verifications are assertions, not authenticated identity. MACE-issued verification of a previous revision is removed when content changes; retained imported verifications are marked stale. Captured source pages and indexes/logs are read-only through write interfaces.
 
-Native adapters use Python document libraries rather than MarkItDown, which the draft identified as a candidate. No conversion code fetches embedded URLs. A Linux seccomp filter denies socket operations, resource limits cap CPU/memory/output, and the parent enforces a five-minute wall-clock timeout. OCR uses Tesseract. Inputs are treated as documents, never executable programs. The OS account remains the trust boundary; this is not a multi-user hostile-code hosting sandbox.
+Native adapters use Python document libraries rather than MarkItDown, which the draft identified as a candidate. No conversion code fetches embedded URLs. A Linux seccomp filter denies socket operations; macOS starts the converter through `/usr/bin/sandbox-exec` with a network-denying Seatbelt profile inherited by OCR children. Missing isolation fails closed. Resource limits cap CPU and output on both platforms; Linux additionally caps address space at 1.5 GiB. macOS has no equivalent hard memory cap in this implementation. The parent enforces a five-minute wall-clock timeout. OCR uses Tesseract. Inputs are treated as documents, never executable programs. The OS account remains the trust boundary; this is not a multi-user hostile-code hosting sandbox.
 
 ## Bounds
 

@@ -243,7 +243,7 @@ def image_fixture(format):
     from PIL import Image, ImageDraw, ImageFont
 
     img = Image.new("RGB", (1600, 500), "white")
-    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 44)
+    font = ImageFont.load_default(size=44)
     ImageDraw.Draw(img).text((50, 100), "Run staging checks before production.", font=font, fill="black")
     out = io.BytesIO()
     img.save(out, format=format)
