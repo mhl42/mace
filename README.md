@@ -4,6 +4,10 @@ MACE is a local, single-user MVP for sharing context between AI agents such as C
 
 MACE turns captured documents and public URLs into wiki pages, serves a browser workspace, and exposes the same project-scoped application services through MCP.
 
+Each project has its own portable wiki: `concepts/` holds reusable pages organized by topic and connected with Markdown links, `references/` holds extracted source material, and `assets/` preserves the original captures. An `index.md` provides a navigation overview, while `log.md` records changes. Pages carry types, tags, and source citations so people and agents can find related knowledge and trace it back to the evidence.
+
+This follows [Andrej Karpathy's LLM Wiki idea](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f): retain sources and use an LLM to build and maintain interconnected knowledge over time. MACE stores its wikis using [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/0b87c52c6ef999286c745e19998fdfcd03d5dbee/SPEC.md), an open specification that [standardizes the LLM wiki pattern](https://cloud.google.com/blog/products/data-analytics/how-the-open-knowledge-format-can-improve-data-sharing) through shared Markdown and metadata conventions, making knowledge portable across tools and agents.
+
 The implementation includes projects, protected manual edits, revision history, full-text search, bounded context packs, durable ingestion and review, OpenAI settings, revocable client tokens, and portable import/export. Runtime knowledge and credentials live outside this repository.
 
 ## Run locally
