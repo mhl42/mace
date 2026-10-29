@@ -929,7 +929,7 @@ code {
   margin: 10px 7px 0 0;
   font-size: 11px;
 }
-.revision-label {
+.document-note {
   font-size: 9px;
   font-family: monospace;
   color: #a8afa0;
@@ -1259,31 +1259,6 @@ code {
   background: #f9f3ea;
   margin-top: 30px;
 }
-.history-layout {
-  display: grid;
-  grid-template-columns: 280px 1fr;
-  gap: 25px;
-}
-.history-item {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  width: 100%;
-  font-size: 12px;
-  margin-bottom: 8px;
-  text-align: left;
-}
-.history-item small {
-  font-size: 9px;
-  color: #8c9a80;
-}
-.history-item.selected {
-  background: #edf4e6;
-  border-color: #9bb98b;
-}
-.history-layout pre {
-  max-height: 380px;
-}
 .review-item {
   padding: 22px 0;
   border-top: 1px solid var(--line);
@@ -1582,13 +1557,6 @@ code {
   }
   .intake-grid {
     gap: 0;
-  }
-  .history-layout {
-    grid-template-columns: 1fr;
-  }
-  .history-layout > div:first-child {
-    max-height: 170px;
-    overflow: auto;
   }
   .source-version {
     align-items: flex-start;

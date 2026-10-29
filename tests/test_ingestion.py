@@ -118,6 +118,26 @@ async def test_resume_saved_proposal_avoids_paid_call(store, project):
     assert jobs.get(project, job["id"])["state"] == "needs_review"
 
 
+async def test_published_job_recovers_from_compact_receipt(store, project):
+    provider = FakeProvider()
+    jobs = Jobs(store, provider)
+    job = jobs.enqueue(project, "human:owner", "guide.txt", b"Run staging before production.")
+    await jobs.run(project, job["id"])
+    published = jobs.get(project, job["id"], True)
+    assert published["state"] == "completed"
+    expected_pages = published["pages"]
+    # Simulate losing the final job-state update after durable publication.
+    published.update(state="publishing", pages=[])
+    jobs._save(published)
+    await jobs.run(project, job["id"])
+    recovered = jobs.get(project, job["id"])
+    assert recovered["state"] == "completed"
+    assert recovered["pages"] == expected_pages
+    assert provider.calls == 1
+    assert "after" not in store.receipt(project, "job:" + job["id"])
+    assert not (store.project_dir(project) / "history").exists()
+
+
 async def test_unknown_provider_outcome_requires_explicit_retry(store, project):
     jobs = Jobs(store, FakeProvider())
     job = jobs.enqueue(project, "human:owner", "guide.txt", b"Important source content.")

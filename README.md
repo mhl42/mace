@@ -8,7 +8,7 @@ Each project has its own portable wiki: `concepts/` holds reusable pages organiz
 
 This follows [Andrej Karpathy's LLM Wiki idea](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f): retain sources and use an LLM to build and maintain interconnected knowledge over time. MACE stores its wikis using [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/0b87c52c6ef999286c745e19998fdfcd03d5dbee/SPEC.md), an open specification that [standardizes the LLM wiki pattern](https://cloud.google.com/blog/products/data-analytics/how-the-open-knowledge-format-can-improve-data-sharing) through shared Markdown and metadata conventions, making knowledge portable across tools and agents.
 
-The implementation includes projects, protected manual edits, revision history, full-text search, bounded context packs, durable ingestion and review, OpenAI settings, revocable client tokens, and portable import/export. Runtime knowledge and credentials live outside this repository.
+The implementation includes projects, protected manual edits, full-text search, bounded context packs, durable ingestion and review, OpenAI settings, revocable client tokens, and portable import/export. Only the current wiki pages are stored; there is no page version history or restore feature. Source captures remain available as citation evidence. Agent context includes relevant current concepts by default, with source text available on request. Runtime knowledge and credentials live outside this repository.
 
 ## Run locally
 
@@ -100,7 +100,7 @@ Local limits can be overridden before startup with `MACE_MAX_INPUT_MIB`, `MACE_B
 
 ## Backups and portability
 
-Export an OKF bundle for portable Markdown and captured assets, or a full project ZIP to include project metadata and revision history. Imports validate paths, expansion limits, frontmatter, and archive hashes before activation. Imports receive fresh project IDs. Unknown OKF metadata/types and v0.1 content are preserved; broken links produce warnings.
+Export an OKF bundle for portable Markdown and captured assets, or a full project ZIP to include current project metadata. Both exports include source captures and omit page history. Imports validate paths, expansion limits, frontmatter, and archive hashes before activation. Imports receive fresh project IDs. Unknown OKF metadata/types and v0.1 content are preserved; broken links produce warnings.
 
 For an operational backup, stop MACE and copy the **entire data directory**, including SQLite. The search index is rebuildable; jobs and hashed client records are not disposable. Project exports exclude global settings, API keys, client credentials, and in-flight jobs. Keep operational backups private.
 

@@ -63,12 +63,6 @@ class Protection(StrictModel):
     protected: bool
 
 
-class Restore(StrictModel):
-    concept_id: str
-    revision: str
-    expected_revision: str
-
-
 class ClientCreate(StrictModel):
     label: str
     writable: bool = False
@@ -378,14 +372,6 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
     @app.post("/api/projects/{project_id}/move")
     def move(project_id: str, data: Move):
         return store.move(project_id, **data.model_dump())
-
-    @app.get("/api/projects/{project_id}/history")
-    def history(project_id: str, concept_id: str, cursor: str | None = None, limit: int = 50):
-        return store.history(project_id, concept_id, cursor, limit)
-
-    @app.post("/api/projects/{project_id}/restore")
-    def restore(project_id: str, data: Restore):
-        return store.restore_revision(project_id, **data.model_dump())
 
     @app.get("/api/projects/{project_id}/search")
     def search(

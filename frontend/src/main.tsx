@@ -12,7 +12,6 @@ import {
   Download,
   FileText,
   Folder,
-  History,
   Layers3,
   Link2,
   LockKeyhole,
@@ -95,8 +94,6 @@ function App() {
   const [conceptId, setConceptId] = useState("");
   const [creating, setCreating] = useState(false);
   const [preview, setPreview] = useState(false);
-  const [history, setHistory] = useState<any[] | null>(null);
-  const [revision, setRevision] = useState<any | null>(null);
   const [conflict, setConflict] = useState<Page | null>(null);
   const [modal, setModal] = useState<"create" | "rename" | "move" | null>(null);
   const [name, setName] = useState("");
@@ -157,8 +154,6 @@ function App() {
     setPage(loaded);
     setEditing(false);
     setCreating(false);
-    setHistory(null);
-    setRevision(null);
     setConflict(null);
     setView("wiki");
   }
@@ -216,7 +211,7 @@ function App() {
     return () => window.removeEventListener("beforeunload", listener);
   }, [dirty]);
   useEffect(() => {
-    if (!modal && !history && !review) return;
+    if (!modal && !review) return;
     const previous = document.activeElement as HTMLElement | null;
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
     const elements = () =>
@@ -229,7 +224,6 @@ function App() {
     const handler = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setModal(null);
-        setHistory(null);
         setReview(null);
       }
       if (event.key !== "Tab") return;
@@ -249,7 +243,7 @@ function App() {
       document.removeEventListener("keydown", handler);
       previous?.focus();
     };
-  }, [!!modal, !!history, !!review]);
+  }, [!!modal, !!review]);
   useEffect(() => {
     if (!project) return;
     let cancelled = false;
@@ -998,21 +992,6 @@ function App() {
                       {page.concept_id}.md
                     </div>
                     <div className="actions">
-                      <button
-                        onClick={() =>
-                          void run(async () => {
-                            setHistory(
-                              await allItems(
-                                prefix +
-                                  "/history?concept_id=" +
-                                  encodeURIComponent(page.concept_id),
-                              ),
-                            );
-                          })
-                        }
-                      >
-                        <History size={15} /> History
-                      </button>
                       {!page.read_only && (
                         <>
                           <button
@@ -1122,9 +1101,8 @@ function App() {
                         ))}
                       </div>
                     )}
-                    <div className="revision-label">
-                      Revision {page.revision.slice(0, 12)} · Markdown is the
-                      source of truth
+                    <div className="document-note">
+                      Markdown is the source of truth
                     </div>
                   </div>
                 </>
@@ -1902,91 +1880,6 @@ function App() {
                   : "Archive project (make read-only)"}
               </button>
             )}
-          </section>
-        </div>
-      )}
-      {history && (
-        <div className="modal-backdrop">
-          <section
-            className="modal wide"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="history-title"
-          >
-            <button
-              className="close"
-              aria-label="Close history"
-              onClick={() => {
-                setHistory(null);
-                setRevision(null);
-              }}
-            >
-              <X size={20} />
-            </button>
-            <h2 id="history-title">Revision history</h2>
-            <p>Every accepted change is preserved with its attribution.</p>
-            <div className="history-layout">
-              <div>
-                {history.map((h) => (
-                  <button
-                    className={
-                      "history-item " +
-                      (revision?.id === h.id ? "selected" : "")
-                    }
-                    key={h.id}
-                    onClick={() => setRevision(h)}
-                  >
-                    <strong>{h.message}</strong>
-                    <small>
-                      {h.actor} · {fmtDate(h.at)}
-                    </small>
-                    <code>{h.revision.slice(0, 12)}</code>
-                  </button>
-                ))}
-              </div>
-              <div>
-                {revision ? (
-                  <>
-                    <h3>Selected revision</h3>
-                    <pre>{revision.markdown}</pre>
-                    <details>
-                      <summary>Current version for comparison</summary>
-                      <pre>{page?.markdown}</pre>
-                    </details>
-                    <button
-                      className="primary"
-                      disabled={busy || project?.archived || page?.read_only}
-                      onClick={() =>
-                        void run(async () => {
-                          const restored = await api(
-                            prefix + "/restore",
-                            "POST",
-                            {
-                              concept_id: page?.concept_id,
-                              revision: revision.revision,
-                              expected_revision: page?.revision,
-                            },
-                          );
-                          setPage(restored);
-                          setHistory(null);
-                          setRevision(null);
-                          setNotice(
-                            "Revision restored as a new protected edit.",
-                          );
-                          await refreshProject();
-                        })
-                      }
-                    >
-                      Restore this revision
-                    </button>
-                  </>
-                ) : (
-                  <p className="muted">
-                    Select a revision to compare or restore.
-                  </p>
-                )}
-              </div>
-            </div>
           </section>
         </div>
       )}

@@ -1,25 +1,25 @@
 # Validation and release status
 
-Validated on Linux on 2026-10-23 with Python 3.14.4, Node.js 22.23.1, the pinned `requirements.lock`, and `frontend/package-lock.json`. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key was used and no paid synthesis call was made.
+Validated on Linux on 2026-10-29 with Python 3.14.4, Node.js 22.23.1, the pinned `requirements.lock`, and `frontend/package-lock.json`. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key was used and no paid synthesis call was made.
 
 ## Automated coverage
 
-**93 backend tests and three browser journeys passed.** The backend suite covers:
+**98 backend tests and three browser journeys passed.** The backend suite covers:
 
 - Project naming, identity, archive/unarchive, restart persistence, and isolated page/source/job/search/context retrieval.
-- Exact-byte optimistic revisions, simultaneous competing writers, history/restore, explicit page protection, idempotency, moves, relative links, and provenance preservation.
-- Seven actual process-exit fault points: before/after journal persistence, first/all file replacements, history persistence, and before/after index updates. Restart produces the full old or new change set, with one publication history record. A concurrent external edit is retained separately.
+- Exact-byte optimistic revisions, simultaneous competing writers, current pages without stored page history, explicit page protection, idempotency, moves, relative links, and provenance preservation.
+- Seven actual process-exit fault points: before/after journal persistence, first/all file replacements, compact receipt persistence, and before/after index updates. Restart produces the full old or new change set, with a compact retry receipt and no retained page snapshots. A concurrent external edit is retained separately.
 - Valid and malformed external Markdown, unknown OKF types/metadata, v0.1 timestamps, single-mapping verification, YAML alias rejection, and reserved pages.
-- Full-project and OKF export/import, history preservation, archive hash validation, traversal, duplicate paths, symlinks, and captured-source integrity checks.
+- Full-project and OKF export/import, current-page portability, compact legacy-receipt migration, and omission of legacy page history, archive hash validation, traversal, duplicate paths, symlinks, and captured-source integrity checks.
 - Browser pairing, same-origin/CSRF enforcement, Host validation, redacted settings validation errors, secret-file permissions, client capability and revocation.
 - MCP 2026-07-28 discovery and tool calls; 2025-11-25 initialization, all 14 tools, and nested page resources; simultaneous independent clients obtaining identical coherent context.
-- Complete context-envelope budgeting, empty results, explicit truncation, and keyed source provenance.
+- Complete context-envelope budgeting, empty results, explicit truncation, keyed source provenance, and exclusion of captured source text unless explicitly requested.
 - Durable ingestion, content deduplication, immutable replacement source versions, protected-page review, cancellation, invalid provenance, saved-proposal reuse, and explicit retry after an unknown provider outcome.
 - Mocked Responses API requests with the configured model, schema, official endpoint, no tools, `store=false`, bounded retries, refusal/incomplete handling, and sanitized provider errors.
 - DNS answers containing private addresses, pinned numeric connections, public-to-private redirects, oversized transfers, compressed-response rejection, and converter kernel-level network denial.
 - Platform-specific data defaults, missing macOS isolation failing closed, LaunchAgent plist round-tripping with paths containing spaces, mocked service install/reload, and network denial inherited by converter children. Native macOS checks passed on both Apple Silicon and Intel GitHub runners.
 
-Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover pairing, projects, manual create/edit/preview, search, history restore, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, a 390-pixel viewport without horizontal overflow, synthesis-model selection and persistence, preservation of previously saved model IDs, and the bundled client connection guide.
+Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover pairing, projects, manual create/edit/preview, search, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, a 390-pixel viewport without horizontal overflow, synthesis-model selection and persistence, preservation of previously saved model IDs, and the bundled client connection guide.
 
 `ruff check`, `ruff format --check`, TypeScript compilation, Vite production build, and Python wheel/sdist builds are included. The built wheel contains the UI assets; a separate installed-wheel smoke check passed for backend startup, asset serving, pairing, and the project API. The [OCR-fix validation run](https://github.com/mhl42/mace/actions/runs/39947552765) passed the complete suite on Ubuntu 24.04, macOS 15 Apple Silicon, and macOS 15 Intel. The four OCR fixture tests exercise the `/tmp` path case that previously failed on macOS: MACE now resolves the generated image path before passing it to Tesseract, avoiding Leptonica’s temporary-path rewriting.
 

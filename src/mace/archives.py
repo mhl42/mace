@@ -1,6 +1,5 @@
 """Zip import/export with bounded expansion, integrity checks, and no extraction APIs."""
 
-import base64
 import io
 import json
 import stat
@@ -30,7 +29,7 @@ def export_project(store, project_id, full=False):
         with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
             paths = list((root / "wiki").rglob("*"))
             if full:
-                paths += list((root / "history").glob("*.json")) + [root / "project.json"]
+                paths += [root / "project.json"]
             total = 0
             for path in paths:
                 safe_path(root, path.relative_to(root).as_posix())
@@ -108,26 +107,14 @@ def import_project(store, payload, name="Imported knowledge"):
                     safe_path(store.root / "import-validation", asset)
                     if asset not in wiki or digest(wiki[asset]) != source["hash"]:
                         raise MaceError("VALIDATION_ERROR", "Captured source hash does not match its asset.")
-        histories = {}
-        if full:
-            for path, data in files.items():
-                if path.startswith("history/") and path.endswith(".json"):
-                    record = json.loads(data)
-                    for direction in ("before", "after"):
-                        for rel, encoded in record[direction].items():
-                            safe_path(store.root / "import-validation", rel)
-                            if not rel.startswith("wiki/") and rel != "project.json":
-                                raise MaceError("VALIDATION_ERROR", "Invalid history entry.")
-                            if encoded is not None:
-                                base64.b64decode(encoded, validate=True)
-                    histories[path] = data
+        if full and any(path.startswith("history/") for path in files):
+            warnings.append("Legacy page history was omitted; only the current wiki was imported.")
     except (ValueError, KeyError, TypeError, UnicodeError):
         raise MaceError("VALIDATION_ERROR", "Invalid archive metadata or text encoding.") from None
     # Create only after the complete input has passed validation. Imported IDs are always fresh.
     p = store.create_project(original.get("name", name), original.get("description", ""))
     with store.lock(p["id"]):
         changes = {"wiki/" + path: data for path, data in wiki.items()}
-        changes.update(histories)
         p = {k: v for k, v in p.items() if k not in ("page_count", "source_count")}
         p.update(revision=str(uuid.uuid4()), updated_at=now())
         changes["project.json"] = dumps(p).encode()

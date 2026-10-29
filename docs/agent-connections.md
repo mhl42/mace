@@ -151,7 +151,7 @@ Use the client's supported fields for these values; configuration key names diff
 
 MACE supports MCP discovery and tool calls, plus the older initialize handshake. Let the client SDK negotiate the protocol. Do not choose legacy SSE or append `/sse` to the URL. A stdio-only client can use the Claude Desktop bridge example. An OAuth-only client needs custom-header configuration or a local bridge; MACE does not implement OAuth.
 
-After connecting, use `list_projects`, select the intended `project_id`, then call `search`, `read_page`, or `get_context`. Project-scoped calls require that ID; the browser's current project does not select a project for the agent. Use `get_context` for bounded cited context, and `read_source` for captured evidence. Pagination uses `next_cursor`.
+After connecting, use `list_projects`, select the intended `project_id`, then call `search`, `read_page`, or `get_context`. Project-scoped calls require that ID; the browser's current project does not select a project for the agent. Use `get_context` for bounded cited context from current concepts. It excludes captured source text by default; use `read_source` or explicit `seed_pages` when you need the underlying evidence. Read a page with `read_page` before updating it to obtain its current conflict-check hash; page history is not stored. Pagination uses `next_cursor`.
 
 ## Verify and troubleshoot
 

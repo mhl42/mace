@@ -171,7 +171,7 @@ class Jobs:
             receipt = self.store.receipt(project_id, "job:" + job_id)
             if receipt:
                 job["pages"] = [
-                    p[5:-3] for p in receipt["after"] if p.startswith("wiki/concepts/") and p.endswith(".md")
+                    p[5:-3] for p in receipt["paths"] if p.startswith("wiki/concepts/") and p.endswith(".md")
                 ]
                 job["state"] = "completed"
                 self._save(job)

@@ -12,7 +12,7 @@ from mace.store import Store
 from mace.util import token_count
 
 
-def test_revision_conflict_and_history(store, project, markdown):
+def test_revision_conflict_without_history(store, project, markdown):
     p = store.write_page(project, "concepts/launch", markdown, None, create=True)
     barrier = threading.Barrier(2)
 
@@ -26,13 +26,12 @@ def test_revision_conflict_and_history(store, project, markdown):
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(write, ["First", "Second"]))
     assert results.count("REVISION_CONFLICT") == 1
-    history = store.history(project, "concepts/launch")["items"]
-    assert len(history) == 2
-    assert all(h["actor"] == "human:owner" for h in history)
     latest = store.read_page(project, "concepts/launch")
-    restored = store.restore_revision(project, "concepts/launch", p["revision"], latest["revision"])
-    assert "custom_field: preserved" in restored["markdown"]
-    assert restored["protected"]
+    assert "custom_field: preserved" in latest["markdown"]
+    assert latest["protected"]
+    assert latest["revision"] != p["revision"]
+    assert not (store.project_dir(project) / "history").exists()
+    assert not list((store.project_dir(project) / "journal").iterdir())
 
 
 def test_isolation_archive_and_idempotency(store, project, markdown):
@@ -61,9 +60,7 @@ def test_external_edits_preserved_and_invalid_omitted(store, project, markdown):
         store.write_page(project, "concepts/launch", markdown + "overwrite", p["revision"])
     assert e.value.code == "REVISION_CONFLICT"
     assert "External change" in file.read_text()
-    assert any(
-        h["actor"] == "external:filesystem" for h in store.history(project, "concepts/launch")["items"]
-    )
+    assert not (store.project_dir(project) / "history").exists()
     file.write_text("---\ntype: [invalid]\n---\nBroken")
     result = store.rescan(project)
     assert result["items"][0]["id"] == "concepts/launch"
@@ -145,10 +142,15 @@ def test_context_budget_provenance_and_empty(store, project):
     assert result["passages"][0]["sources"][0]["id"] == "guide"
     assert "[^guide]" in result["passages"][0]["markdown"]
     assert store.context(project, "zzunknown", 512)["passages"] == []
-    assert store.context(project, "staging", 512)["truncated"]
+    # Small cited concepts now fit the tighter envelope; larger pages must still truncate.
+    page = store.read_page(project, "concepts/deploy")
+    store.write_page(project, "concepts/deploy", md + "More evidence. " * 100, page["revision"])
+    limited = store.context(project, "staging", 512)
+    assert limited["truncated"]
+    assert limited["token_count"] <= 512
 
 
-def test_export_import_history_and_hashes(store, project, markdown):
+def test_export_import_current_pages_and_hashes(store, project, markdown):
     p = store.write_page(project, "concepts/launch", markdown, None, create=True)
     store.write_page(project, "concepts/launch", markdown + "New", p["revision"])
     for full in (False, True):
@@ -159,10 +161,12 @@ def test_export_import_history_and_hashes(store, project, markdown):
             store.read_page(imported, "concepts/launch")["markdown"]
             == store.read_page(project, "concepts/launch")["markdown"]
         )
-        if full:
-            assert len(store.history(imported, "concepts/launch")["items"]) >= 2
+        assert not (store.project_dir(imported) / "history").exists()
         with zipfile.ZipFile(io.BytesIO(archive)) as z:
-            assert not any("secret" in n or "state.sqlite" in n or "staging" in n for n in z.namelist())
+            assert not any(
+                "secret" in n or "state.sqlite" in n or "staging" in n or n.startswith("history/")
+                for n in z.namelist()
+            )
 
 
 @pytest.mark.parametrize("name", ["../escape.md", "/tmp/escape.md", "wiki/../escape.md", "wiki\\escape.md"])
@@ -173,6 +177,30 @@ def test_archive_escape(store, name):
     with pytest.raises(MaceError):
         import_project(store, buf.getvalue())
     assert store.projects()["items"] == []
+
+
+def test_legacy_archive_import_skips_page_history(store, project, markdown):
+    import json
+
+    from mace.util import digest, dumps
+
+    store.write_page(project, "concepts/launch", markdown, None, create=True)
+    archive, _ = export_project(store, project, full=True)
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        files = {name: z.read(name) for name in z.namelist()}
+    manifest = json.loads(files.pop("mace-manifest.json"))
+    files["history/old.json"] = b'{"before": {}, "after": {}}'
+    manifest["files"] = {name: digest(data) for name, data in files.items()}
+    legacy = io.BytesIO()
+    with zipfile.ZipFile(legacy, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+        z.writestr("mace-manifest.json", dumps(manifest))
+    imported = import_project(store, legacy.getvalue())
+    pid = imported["project"]["id"]
+    assert any("history was omitted" in warning for warning in imported["warnings"])
+    assert not (store.project_dir(pid) / "history").exists()
+    assert "staging checks" in store.read_page(pid, "concepts/launch")["body"]
 
 
 def test_crash_recovery_rolls_forward_whole_change_set(tmp_path, markdown):
@@ -248,7 +276,7 @@ def test_idempotency_rejects_reused_key_for_different_content(store, project, ma
 
 @pytest.mark.parametrize(
     "stage",
-    ["before_journal", "after_journal", "first_file", "all_files", "history", "before_index", "after_index"],
+    ["before_journal", "after_journal", "first_file", "all_files", "receipt", "before_index", "after_index"],
 )
 def test_process_death_at_publication_boundaries(tmp_path, markdown, stage):
     import subprocess
@@ -268,12 +296,12 @@ s = Store(Path(root))
 real_write = module.atomic_write
 real_apply = s._apply
 real_index = s._index_changes
+real_receipt = s._save_receipt
 
 def write(path, data):
     if stage == 'before_journal' and path.parent.name == 'journal': os._exit(91)
     real_write(path, data)
     if stage == 'after_journal' and path.parent.name == 'journal': os._exit(91)
-    if stage == 'history' and path.parent.name == 'history': os._exit(91)
 
 def apply(root, record):
     if stage == 'first_file':
@@ -288,6 +316,11 @@ def index(pid, changes):
     real_index(pid, changes)
     if stage == 'after_index': os._exit(91)
 
+def receipt(pid, record):
+    real_receipt(pid, record)
+    if stage == 'receipt': os._exit(91)
+
+s._save_receipt = receipt
 module.atomic_write = write
 s._apply = apply
 s._index_changes = index
@@ -303,5 +336,101 @@ s.publish(pid, {'concepts/a': md, 'concepts/b': md}, {'concepts/a': None, 'conce
     else:
         assert {"concepts/a", "concepts/b"} <= ids
         assert recovered.receipt(pid, "crash")
-        assert len(recovered.history(pid, "concepts/a")["items"]) == 1
+        assert "wiki/concepts/a.md" in recovered.receipt(pid, "crash")["paths"]
+        assert not (recovered.project_dir(pid) / "history").exists()
     recovered.close()
+
+
+def test_receipts_are_compact_and_survive_restart(tmp_path, markdown):
+    data = tmp_path / "receipts"
+    store = Store(data)
+    project = store.create_project("Compact")["id"]
+    page = store.write_page(project, "concepts/launch", markdown, None, create=True, key="create")
+    receipt = store.receipt(project, "create")
+    assert "wiki/concepts/launch.md" in receipt["paths"]
+    assert "before" not in receipt and "after" not in receipt
+    assert markdown not in str(receipt)
+    for i in range(10):
+        page = store.write_page(project, "concepts/launch", markdown + str(i), page["revision"])
+    with store.sql() as db:
+        assert db.execute("SELECT count(*) FROM receipts").fetchone()[0] == 1
+    store.close()
+    reopened = Store(data)
+    try:
+        assert reopened.receipt(project, "create") == receipt
+        retry = reopened.write_page(project, "concepts/launch", markdown, None, create=True, key="create")
+        assert retry["revision"] == page["revision"]
+        assert not (reopened.project_dir(project) / "history").exists()
+    finally:
+        reopened.close()
+
+
+def test_legacy_receipts_migrate_without_reactivating_history(tmp_path, markdown):
+    import base64
+    import json
+
+    from mace.util import digest
+
+    data = tmp_path / "legacy"
+    store = Store(data)
+    project = store.create_project("Legacy")["id"]
+    page = store.write_page(project, "concepts/launch", markdown, None, create=True)
+    legacy = store.project_dir(project) / "history"
+    legacy.mkdir()
+    record = {
+        "id": "old-transaction",
+        "key": "legacy-create",
+        "message": "Create concepts/launch",
+        "request_hash": digest(markdown.encode()),
+        "before": {"wiki/concepts/launch.md": None},
+        "after": {"wiki/concepts/launch.md": base64.b64encode(page["markdown"].encode()).decode()},
+    }
+    (legacy / "old.json").write_text(json.dumps(record))
+    with store.sql() as db:
+        db.execute("PRAGMA user_version=2")
+    store.close()
+    reopened = Store(data)
+    try:
+        retry = reopened.write_page(
+            project, "concepts/launch", markdown, None, create=True, key="legacy-create"
+        )
+        assert retry["revision"] == page["revision"]
+        receipt = reopened.receipt(project, "legacy-create")
+        assert receipt["paths"] == ["wiki/concepts/launch.md"]
+        assert "after" not in receipt
+        assert list(legacy.iterdir()) == [legacy / "old.json"]
+        archive, _ = export_project(reopened, project, full=True)
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            assert not any(name.startswith("history/") for name in z.namelist())
+    finally:
+        reopened.close()
+
+
+def test_context_excludes_captured_text_until_requested(store, project):
+    reference = (
+        "---\ntype: Reference\ntitle: Deployment source\n---\n# Deployment source\nDetailed staging evidence."
+    )
+    concept = "---\ntype: Concept\ntitle: Deployment\nsources:\n- resource: /references/source/capture.md\n---\n# Deployment\nUse staging. [Evidence](/references/source/capture.md)"
+    store.write_page(project, "concepts/deploy", concept, None, create=True)
+    store.publish(
+        project,
+        {},
+        {},
+        "test",
+        "Capture evidence",
+        extra={
+            "wiki/references/source/capture.md": reference.encode(),
+        },
+    )
+    assert any(
+        hit["concept_id"].startswith("references/") for hit in store.search(project, "staging")["items"]
+    )
+    context = store.context(project, "staging", 8000)
+    assert [p["concept_id"] for p in context["passages"]] == ["concepts/deploy"]
+    assert context["passages"][0]["sources"]
+    assert "revision" not in context["passages"][0]
+    assert "project_revision" not in context
+    assert store.context(project, "Detailed", 8000)["passages"] == []
+    explicit = store.context(project, "Detailed", 8000, seed_pages=["references/source/capture"])
+    assert explicit["passages"][0]["concept_id"] == "references/source/capture"
+    assert token_count(explicit) == explicit["token_count"] <= 8000

@@ -15,7 +15,7 @@ async function pair(page: any) {
   ).toBeVisible();
 }
 
-test("pair, create, edit, search, history, ingestion, and agent settings", async ({
+test("pair, create, edit, search, ingestion, and agent settings", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -72,11 +72,8 @@ test("pair, create, edit, search, history, ingestion, and agent settings", async
   await expect(
     page.locator(".document").getByText("Record the release owner."),
   ).toBeVisible();
-  await page.getByRole("button", { name: "History", exact: true }).click();
-  await page.locator(".history-item").last().click();
-  await page.getByRole("button", { name: "Restore this revision" }).click();
   await expect(
-    page.locator(".document").getByText("Record the release owner."),
+    page.getByRole("button", { name: "History", exact: true }),
   ).toHaveCount(0);
   await page
     .getByRole("button", { name: "Add knowledge", exact: true })

@@ -85,7 +85,7 @@ def build_mcp(service):
         seed_pages: list[str] | None = None,
         include_inactive: bool = False,
     ):
-        """Get a coherent, cited context pack bounded by the byte-v1 tokenizer (512–32000)."""
+        """Get cited current concepts within 512–32000 byte-v1 tokens. Sources require explicit seeds."""
 
     @tool
     def list_sources(project_id: str, cursor: str | None = None, limit: int = 100):

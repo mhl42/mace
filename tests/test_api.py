@@ -49,6 +49,8 @@ def test_api_edit_export_restore(client, markdown):
     assert restored.status_code == 200, restored.text
     assert restored.json()["project"]["id"] != p
     assert client.get(url + "/page", params={"concept_id": "concepts/start"}).json()["revision"] == rev
+    assert client.get(url + "/history", params={"concept_id": "concepts/start"}).status_code == 404
+    assert client.post(url + "/restore", json={}).status_code == 404
 
 
 def test_client_capability_and_revocation(client, markdown):

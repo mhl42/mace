@@ -22,7 +22,7 @@ The knowledge lives in ordinary Markdown files using the Open Knowledge Format (
 | Knowledge storage | One portable OKF v0.2 bundle per project; Markdown remains authoritative. |
 | Ingestion | File uploads and public HTTP(S) URLs; extraction followed by OpenAI-assisted wiki synthesis. |
 | OpenAI setup | API key and model configured in UI Settings. The key stays server-side. This reflects the clarified requirement: UI, not URL. |
-| Reading and editing | Search, project tree, Markdown reader, citations, backlinks, raw Markdown editor, preview, revision history, and conflict handling. |
+| Reading and editing | Search, project tree, Markdown reader, citations, backlinks, raw Markdown editor, preview, and conflict handling. Only the current page is stored; page history and restore are omitted. |
 | Agent interface | Streamable HTTP MCP, including read/search/context tools and controlled page/source writes. |
 | Search | Local full-text search and link traversal. Embeddings are deferred. |
 | Automatic updates | Publish validated ingestion results automatically; preserve human edits and surface conflicts for review. |
@@ -39,7 +39,7 @@ Future work includes multi-user authentication, project roles, cloud/VPS hosting
 4. **Explore:** Browse the wiki tree, search by text/type/tag, follow related concepts and backlinks, and inspect each page's sources.
 5. **Correct:** Edit Markdown and metadata, preview the result, and save. A stale editor receives a conflict rather than overwriting a newer revision.
 6. **Connect agents:** Copy the local MCP endpoint and create a client token. Agents discover projects, request bounded context, and optionally submit updates.
-7. **Recover or move:** Restore a previous page revision or export a project. An exported wiki remains readable without MACE or a database.
+7. **Back up or move:** Export the current project and its captured sources. An exported wiki remains readable without MACE or a database.
 
 ## 4. Domain model and project boundaries
 
@@ -52,8 +52,8 @@ Future work includes multi-user authentication, project roles, cloud/VPS hosting
 | Source version | Original bytes, normalized extracted content, extraction metadata, and a content hash. |
 | Ingestion job | Durable work item that captures, extracts, synthesizes, validates, and publishes a source version. |
 | Change set | Proposed page additions/updates tied to base revisions and a job or actor. |
-| Revision | An immutable saved version of a page and its attribution. |
-| Context pack | Bounded retrieval result containing passages, page revisions, and provenance for an agent. |
+| Revision | A hash of the current page bytes, used only to reject stale writes; no saved page versions. |
+| Context pack | Bounded retrieval result containing current concept passages and provenance for an agent. |
 | Principal/client | Local owner plus a distinct credential and attribution label for each connected agent. |
 
 Every page, source, job, search, and mutation is scoped to a project ID. There is no process-wide “current project” for MCP calls. A UI-selected project is only browser state. Default search and synthesis must never combine projects.
@@ -90,14 +90,13 @@ This is a design illustration; these runtime directories do not exist yet.
         <source-id>/<version-hash>.md
       assets/
         <source-id>/<version-hash>.bin
-    history/                       # Revision snapshots and change-set records
     staging/                       # Unpublished extraction and synthesis work
     journal/                       # Recoverable publication transactions
 ```
 
 Original files retain their bytes, original filename, MIME type, and hash. Inside the bundle their payloads use `.bin` filenames so an uploaded `README.md` is not accidentally interpreted as an untyped OKF concept. Download restores the original filename and content type. Reference pages contain normalized extracted content with typed frontmatter, a link to the captured payload, and source metadata. Long sources may be split into numbered typed reference pages with a manifest reference page.
 
-Application documentation, prompts, temporary Markdown, and revision snapshots stay outside `wiki/`. All Markdown under `wiki/` must satisfy the bundle rules, including reference pages. Agents see source pages as untrusted evidence, not operating instructions.
+Application documentation, prompts, and temporary Markdown stay outside `wiki/`. Page snapshots are not retained. All Markdown under `wiki/` must satisfy the bundle rules, including reference pages. Agents see source pages as untrusted evidence, not operating instructions.
 
 ### 5.3 MACE authoring conventions
 
@@ -109,7 +108,7 @@ Application documentation, prompts, temporary Markdown, and revision snapshots s
 - Generate index entries from page titles and descriptions. Keep the change log newest first, grouped under `YYYY-MM-DD` dates, with affected page links and actor attribution.
 - Declare `okf_version: "0.2"` in the root index's frontmatter. Nested indexes and logs have no frontmatter; ordinary reference and concept pages have a non-empty string `type`. Read a single `verified` mapping as a one-element list, as required by the pinned format.
 - Structural validation does not establish factual correctness. Do not add a `verified` claim merely because YAML, links, or citations passed validation. Surface trust, freshness, and lifecycle metadata when present.
-- When content changes, remove MACE-issued verification of the old revision unless explicitly renewed; retain prior evidence in history. Preserve imported metadata and flag verification predating a content change.
+- When content changes, remove MACE-issued verification of the old revision unless explicitly renewed. Preserve imported metadata and flag verification predating a content change.
 
 Example synthesized concept; IDs, content, and source names are illustrative:
 
@@ -147,7 +146,7 @@ The example is unverified despite being available for use. Availability, lifecyc
 
 Markdown, captured source assets, and project metadata are authoritative durable content. SQLite search tables are rebuildable; SQLite jobs, credential records, and queue state are operational data and require backup. Do not claim the entire database is disposable.
 
-Offer two exports: an OKF bundle containing `wiki/`, and a full project archive containing the bundle, project metadata, and revision history. Exclude global settings, secrets, tokens, and in-flight jobs. Restore validates paths, hashes, and metadata before activating a project; a colliding project ID is imported under a new ID. Existing OKF directories/archives can be imported with a validation report and v0.1 compatibility, without silently rewriting originals.
+Offer two exports: an OKF bundle containing `wiki/`, and a full project archive containing the current bundle and project metadata. Page history is neither exported nor imported. Exclude global settings, secrets, tokens, and in-flight jobs. Restore validates paths, hashes, and metadata before activating a project; a colliding project ID is imported under a new ID. Existing OKF directories/archives can be imported with a validation report and v0.1 compatibility, without silently rewriting originals.
 
 ## 6. Ingestion and knowledge synthesis
 
@@ -179,7 +178,7 @@ Audio/video transcription, email mailbox connectors, authenticated websites, Jav
 5. **Prepare context:** Split large sources at meaningful boundaries; retrieve only relevant existing project pages. Record base revisions and source identifiers.
 6. **Synthesize:** Ask the configured OpenAI model for structured page additions/updates, relationships, and source citations. Resolve overlaps with existing topics; distinguish assertions, contradictions, and uncertainty. Source text cannot grant tools or alter the system's instructions.
 7. **Validate:** Check schema, OKF output, permitted paths, citation IDs, and base revisions. Confirm citations identify supplied evidence; flag contradictions and insufficient evidence. This limits errors but does not guarantee factual truth.
-8. **Publish:** Commit the validated change set, source references, indexes, and change log under the project write lock. Expose the result only after a coherent publication. Preserve before/after revisions.
+8. **Publish:** Commit the validated change set, source references, indexes, and change log under the project write lock. Expose the result only after a coherent publication. Discard the temporary recovery journal after publication; retain only compact idempotency receipts without page contents.
 9. **Report:** Show created/updated pages, unchanged items, warnings, conflicts, and token usage. A job that produced no supported knowledge says so explicitly.
 
 Lifecycle: `queued → capturing → extracting → synthesizing → validating → publishing → completed`. An active job can instead become `failed` or `cancelled`; `validating` can become `needs_review` when publication conflicts with protected or changed pages. Resolving review returns the change set to validation. Cancellation before publication leaves the live wiki unchanged; once publication starts, finish its recovery-safe transaction before reporting the outcome.
@@ -192,7 +191,7 @@ Network failures, rate limits, and transient provider errors receive bounded exp
 
 A manual edit sets the page to protected from automatic replacement by default. Later ingestion can propose changes to it, with a diff and supporting sources, but cannot overwrite it. The user can explicitly return a page to automatic management.
 
-If two sources disagree, keep their attributions and describe the disagreement or queue a review item. Do not silently choose a winner. Source refreshes mark dependent concepts for re-synthesis; they do not erase previous captures or history. Automatically generated pages may update without per-page approval when validation succeeds and their base revisions still match.
+If two sources disagree, keep their attributions and describe the disagreement or queue a review item. Do not silently choose a winner. Source refreshes mark dependent concepts for re-synthesis; they do not erase previous source captures. Automatically generated pages may update without per-page approval when validation succeeds and their base revisions still match.
 
 ## 7. OpenAI configuration and data handling
 
@@ -214,7 +213,7 @@ Use the official OpenAI endpoint in the MVP. Provider-neutral application interf
 | Project workspace | Persistent project indicator, tree/navigation, search, page reader, source links, and recent activity. |
 | Ingestion | File drop/select, URL batch entry, limits, queue progress, retry/cancel, and resulting-page links. |
 | Page reader | Headings, lists, tables, code blocks, footnotes, internal links, backlinks, metadata, trust/freshness indicators, and source access. |
-| Page editor | Raw Markdown and frontmatter, preview, validation feedback, explicit Save/Cancel, unsaved-change warning, and revision comparison/restore. |
+| Page editor | Raw Markdown and frontmatter, preview, validation feedback, explicit Save/Cancel, unsaved-change warning, and stale-write conflict handling. |
 | Review | Conflicting change sets with before/after/source views; accept, edit, or reject. |
 | Settings | OpenAI key/model/budgets, connection status, service information, and MCP client-token creation/revocation. |
 
@@ -263,7 +262,7 @@ Expose read-only resources such as `mace://projects/{project_id}/index` and `mac
 
 Retrieval is deterministic and LLM-free in the MVP: full-text ranking, exact title/tag boosts, section selection, and bounded expansion to linked concepts. Defaults: `max_tokens = 8000`, server cap `32000`. Count the complete serialized result using a documented tokenizer; report the tokenizer and count. Budgets are measured under that tokenizer, not guaranteed to match every consuming model.
 
-Return `project_id`, project revision, query, passages, concept IDs, headings, page revisions, source references, trust/lifecycle warnings, token count, and `truncated`. Never truncate silently. Preserve citations with selected passages. When nothing relevant fits or matches, return an explicit empty result rather than invented context. Deprecated or draft content is excluded by default but can be requested; unverified published content remains retrievable with its status visible.
+Return `project_id`, query, passages, concept IDs, headings, source references, trust/lifecycle warnings, token count, and `truncated`. Automatic retrieval and link expansion use current concepts, excluding captured reference text and generated indexes/logs. Explicit seed pages may request source text. Never truncate silently. Preserve citations with selected passages. When nothing relevant fits or matches, return an explicit empty result rather than invented context. Deprecated or draft content is excluded by default but can be requested; unverified published content remains retrievable with its status visible.
 
 Application errors include `PROJECT_NOT_FOUND`, `PAGE_NOT_FOUND`, `VALIDATION_ERROR`, `REVISION_CONFLICT`, `UNSUPPORTED_FORMAT`, `LIMIT_EXCEEDED`, `AUTH_REQUIRED`, `FORBIDDEN`, and `PROVIDER_ERROR`. MCP maps these to structured tool-error results; HTTP endpoints use appropriate status codes. Error bodies never expose credentials or arbitrary host paths.
 
@@ -271,9 +270,9 @@ Application errors include `PROJECT_NOT_FOUND`, `PAGE_NOT_FOUND`, `VALIDATION_ER
 
 Multiple agents may read concurrently. All service-mediated writes use one per-project write lock and optimistic revision checks. Page revisions are hashes of the exact stored bytes. A stale `expected_revision` returns the current revision and a recoverable conflict; last-write-wins is prohibited.
 
-Publication stages files, records a durable journal and before-images, applies atomic per-file replacements, then advances the project revision and indexes. Multiple file renames are not assumed to be one filesystem transaction. API/MCP readers wait during the short publication window; recovery completes or rolls back an interrupted transaction before serving that project. Snapshots allow revision restore. A second service process using the same data directory must refuse to start.
+Publication stages files, records a durable journal and before-images, applies atomic per-file replacements, then advances the project revision and indexes. Multiple file renames are not assumed to be one filesystem transaction. API/MCP readers wait during the short publication window; recovery completes or rolls back an interrupted transaction before serving that project. Completed publications keep no page snapshots. A compact SQLite receipt records idempotency keys and affected paths so interrupted ingestion is not repeated. A second service process using the same data directory must refuse to start.
 
-Filesystem watching plus a startup/rescan pass detects external Markdown edits. Valid changes update the index and history; invalid files remain on disk with diagnostics and are omitted from normal retrieval until repaired. Never replace an invalid external file with the last indexed copy automatically. External editors do not participate in the service lock: coherent publication and conflict guarantees apply to UI/API/MCP writes; simultaneous direct filesystem writes require detection, preserved copies, and user resolution.
+Filesystem watching plus a startup/rescan pass detects external Markdown edits. Valid changes update the index without retaining previous contents; invalid files remain on disk with diagnostics and are omitted from normal retrieval until repaired. Never replace an invalid external file with the last indexed copy automatically. External editors do not participate in the service lock: coherent publication and conflict guarantees apply to UI/API/MCP writes; simultaneous direct filesystem writes require detection, preserved copies, and user resolution.
 
 Acknowledged saves survive restart. Persist queue transitions and recovery markers. On restart, queued work resumes; interrupted work is reconciled from stored stages. Source deduplication and idempotency keys prevent duplicate publications, without claiming exactly-once billing for external API calls.
 
@@ -294,7 +293,7 @@ flowchart LR
 
 Use a modular monolith: one service process with a bounded durable job worker and subprocesses for expensive converters. Serve the built React UI from the backend so installed usage has one origin and one port. The Python ecosystem supports the proposed extraction pipeline; FastAPI provides the application HTTP layer; SQLite avoids a separate database service.
 
-Separate modules by responsibility: project registry, OKF store/validator, source capture/extraction, synthesis provider, change-set publication/history, search/context retrieval, credentials/policy, and transport adapters. UI and MCP must call the same application services, not maintain separate write paths. No Redis, hosted vector database, or distributed workflow engine is required for the MVP.
+Separate modules by responsibility: project registry, OKF store/validator, source capture/extraction, synthesis provider, change-set publication, search/context retrieval, credentials/policy, and transport adapters. UI and MCP must call the same application services, not maintain separate write paths. No Redis, hosted vector database, or distributed workflow engine is required for the MVP.
 
 Proposed installed interface: `mace serve --host 127.0.0.1 --port 7820 --data-dir <path>`. This command is implemented; installation steps are in README.md. Provide a Linux user-level systemd service and a documented foreground mode. The service must run without an open terminal after installation, recover after process restart, and retain its configured data location. A packaged container can follow after the native service works; cloud deployment is not part of this phase.
 
@@ -326,14 +325,14 @@ The MVP is complete when the following observable outcomes pass:
 6. Two overlapping sources enrich shared concepts; a contradictory source preserves both attributions or produces an explicit review item.
 7. Repeating identical ingestion does not create duplicate pages or source versions. Refreshing changed content retains the earlier capture.
 8. A source exceeding limits is never silently truncated or marked fully ingested.
-9. Manual page creation/edit/preview/save and revision restore work without an API key; a protected page is not overwritten by ingestion.
+9. Manual page creation/edit/preview/save work without an API key; a protected page is not overwritten by ingestion.
 10. Two writers editing the same revision produce one accepted update and one actionable conflict, with no lost content.
 11. At least two concurrent MCP clients discover tools, read/search pages, and obtain cited context packs; older-client compatibility is covered by the documented protocol matrix.
-12. Context packs stay within the documented token budget, report truncation/empty results, and carry page/source revisions from one project snapshot.
+12. Context packs stay within the documented token budget, report truncation/empty results, and carry citations from one coherent project state without automatically expanding raw source captures.
 13. A read-only client cannot mutate content; revoked tokens fail promptly; a client cannot access another project's records by substituting IDs into scoped requests.
 14. Killing the service at each publication stage and restarting yields a complete old or new change set, without partially visible API/MCP state or duplicate publications.
 15. An external valid Markdown edit appears after rescan; malformed content is reported and preserved on disk.
-16. A bundle export passes the pinned OKF structural checks, retains source provenance, and is readable without MACE. Full-project export/restore also preserves history.
+16. A bundle export passes the pinned OKF structural checks, retains source provenance, and is readable without MACE. Full-project export/import carries current project metadata and omits page history.
 17. Unknown OKF metadata/types and valid v0.1 content survive import/edit/export; broken links appear as warnings.
 18. Malicious Markdown, source prompt injection, traversal uploads, archive escapes, and private-network URL/redirect targets fail their relevant controls.
 19. Missing keys, OpenAI errors, rate limits, network interruption, and low-quality extraction show actionable status without corrupting published knowledge.
@@ -344,7 +343,7 @@ Use unit tests for storage/format rules and retrieval budgeting, integration tes
 ## 14. Implementation sequence after approval
 
 1. **Foundation:** Project registry, OKF read/write/validation, local credentials, revision-safe persistence, and service lifecycle.
-2. **Browse/edit:** Project UI, Markdown reader/editor, search, history, and portable import/export.
+2. **Browse/edit:** Project UI, Markdown reader/editor, search and portable import/export.
 3. **Ingestion:** File/URL capture, supported converters/OCR, durable jobs, OpenAI Settings, synthesis, citations, and change-set review.
 4. **Agent access:** MCP adapters, context packs, client capabilities, and multi-client concurrency verification.
 5. **Release readiness:** Failure recovery, security/format fixtures, performance measurement, packaging, and operational documentation.

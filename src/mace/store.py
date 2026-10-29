@@ -49,6 +49,8 @@ class Store:
             CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, project TEXT, state TEXT, data TEXT);
             CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, label TEXT, hash TEXT UNIQUE,
                 writable INTEGER, revoked INTEGER DEFAULT 0, created TEXT);
+            CREATE TABLE IF NOT EXISTS receipts (project TEXT, key TEXT, data TEXT,
+                PRIMARY KEY(project,key));
         """)
         if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
             self.db.execute("DELETE FROM search")
@@ -78,12 +80,20 @@ class Store:
                 )
             self.db.execute("PRAGMA user_version=2")
         self.db.commit()
+        migrate_receipts = self.db.execute("PRAGMA user_version").fetchone()[0] < 3
         (self.root / "projects").mkdir(exist_ok=True)
         for p in (self.root / "projects").iterdir():
             if p.is_dir() and not p.is_symlink():
+                if migrate_receipts:
+                    # Upgrade retry metadata without loading old page contents into active storage.
+                    for path in (p / "history").glob("*.json"):
+                        safe_path(p, path.relative_to(p).as_posix())
+                        self._save_receipt(p.name, json.loads(path.read_text()))
                 self.recover(p.name)
                 if (p / "project.json").exists():
                     self.rescan(p.name)
+        with self.sql() as db:
+            db.execute("PRAGMA user_version=3")
 
     def close(self):
         # A cancelled asyncio watcher may still be finishing in a worker thread.
@@ -165,7 +175,7 @@ class Store:
         }
         root = self.project_dir(project_id)
         with self.lock(project_id):
-            for d in ("wiki", "history", "journal", "staging"):
+            for d in ("wiki", "journal", "staging"):
                 (root / d).mkdir(parents=True, mode=0o700, exist_ok=True)
             self._transaction(
                 project_id,
@@ -240,7 +250,7 @@ class Store:
         atomic_write(journal, dumps(record).encode())  # commit point: recovery always finishes this record
         try:
             self._apply(root, record)
-            atomic_write(root / "history" / journal.name, dumps(record).encode())
+            self._save_receipt(project_id, record)
             self._index_changes(project_id, changes)
             journal.unlink()
             fsync_dir(journal.parent)
@@ -254,7 +264,7 @@ class Store:
         for journal in sorted((root / "journal").glob("*.json")):
             record = json.loads(journal.read_text())
             self._apply(root, record)
-            atomic_write(root / "history" / journal.name, dumps(record).encode())
+            self._save_receipt(project_id, record)
             self._index_changes(
                 project_id,
                 {
@@ -320,7 +330,7 @@ class Store:
                 previous = {
                     r["id"]: dict(r) for r in db.execute("SELECT * FROM pages WHERE project=?", (project_id,))
                 }
-            changes, before = {}, {}
+            changes = {}
             for path in (root / "wiki").rglob("*.md"):
                 rel = path.relative_to(root / "wiki").as_posix()
                 safe_path(root / "wiki", rel)
@@ -334,27 +344,11 @@ class Store:
                 self._file_stats[cache_key] = signature
                 if old is None or old["revision"] != digest(data):
                     changes["wiki/" + rel] = data
-                    before["wiki/" + rel] = old["markdown"].encode() if old else None
-            for cid, old in previous.items():
+            for cid in previous:
                 self._file_stats.pop((project_id, cid + ".md"), None)
                 changes["wiki/" + cid + ".md"] = None
-                before["wiki/" + cid + ".md"] = old["markdown"].encode()
             if changes:
                 # Observe only: never rewrite an external file, including an invalid one.
-                record = {
-                    "id": str(uuid.uuid4()),
-                    "at": now(),
-                    "actor": "external:filesystem",
-                    "message": "External edit observed",
-                    "key": None,
-                    "before": {
-                        k: base64.b64encode(v).decode() if v is not None else None for k, v in before.items()
-                    },
-                    "after": {
-                        k: base64.b64encode(v).decode() if v is not None else None for k, v in changes.items()
-                    },
-                }
-                atomic_write(root / "history" / (record["id"] + ".json"), dumps(record).encode())
                 self._index_changes(project_id, changes)
                 p = json.loads((root / "project.json").read_text())
                 p.update(revision=str(uuid.uuid4()), updated_at=now())
@@ -583,47 +577,23 @@ class Store:
             )
             return self.read_page(project_id, concept_id)
 
+    def _save_receipt(self, project_id, record):
+        if not record.get("key"):
+            return
+        receipt = {k: record.get(k) for k in ("id", "message", "request_hash")}
+        receipt["paths"] = list(record["after"])
+        with self.sql() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO receipts VALUES (?,?,?)",
+                (project_id, record["key"], dumps(receipt)),
+            )
+
     def receipt(self, project_id, key):
-        for path in (self.project_dir(project_id) / "history").glob("*.json"):
-            r = json.loads(path.read_text())
-            if r.get("key") == key:
-                return r
-        return None
-
-    def history(self, project_id, concept_id, cursor=None, limit=100):
-        rel = "wiki/" + page_path(concept_id)
-        with self.lock(project_id):
-            self.project(project_id)
-            items = []
-            for path in (self.project_dir(project_id) / "history").glob("*.json"):
-                r = json.loads(path.read_text())
-                if rel in r["after"] and r["after"][rel] is not None:
-                    md = base64.b64decode(r["after"][rel]).decode()
-                    items.append(
-                        {
-                            "id": r["id"],
-                            "at": r["at"],
-                            "actor": r["actor"],
-                            "message": r["message"],
-                            "revision": digest(md.encode()),
-                            "markdown": md,
-                        }
-                    )
-            return {
-                "project_id": project_id,
-                **paginate(sorted(items, key=lambda x: x["at"], reverse=True), cursor, limit),
-            }
-
-    def restore_revision(self, project_id, concept_id, revision, expected_revision):
-        cursor = None
-        while True:
-            batch = self.history(project_id, concept_id, cursor, 200)
-            for item in batch["items"]:
-                if item["revision"] == revision:
-                    return self.write_page(project_id, concept_id, item["markdown"], expected_revision)
-            cursor = batch["next_cursor"]
-            if cursor is None:
-                raise MaceError("PAGE_NOT_FOUND", "Revision not found.", 404)
+        with self.sql() as db:
+            row = db.execute(
+                "SELECT data FROM receipts WHERE project=? AND key=?", (project_id, key)
+            ).fetchone()
+        return json.loads(row["data"]) if row else None
 
     def set_protection(self, project_id, concept_id, expected_revision, protected):
         with self.lock(project_id):
@@ -683,7 +653,17 @@ class Store:
                     pages[cid], bases[cid] = md, row["revision"]
             return self.publish(project_id, pages, bases, "human:owner", f"Move {concept_id} to {new_id}")
 
-    def search(self, project_id, query, limit=20, type=None, tag=None, include_inactive=False, cursor=None):
+    def search(
+        self,
+        project_id,
+        query,
+        limit=20,
+        type=None,
+        tag=None,
+        include_inactive=False,
+        cursor=None,
+        include_sources=True,
+    ):
         with self.lock(project_id):
             self.project(project_id)
             paginate([], cursor, limit)
@@ -693,6 +673,8 @@ class Store:
             expr = " OR ".join('"' + w + '"' for w in words)
             clauses = ["search MATCH ?", "search.project=?", "pages.diagnostic IS NULL"]
             params = [expr, project_id]
+            if not include_sources:
+                clauses.append("pages.id NOT GLOB 'references/*'")
             if type:
                 clauses.append("json_extract(pages.metadata, '$.type')=?")
                 params.append(type)
@@ -734,10 +716,9 @@ class Store:
         if not 512 <= max_tokens <= 32000:
             raise MaceError("VALIDATION_ERROR", "Context budget must be 512–32000 byte-v1 tokens.")
         with self.lock(project_id):
-            p = self.project(project_id)
+            self.project(project_id)
             result = {
                 "project_id": project_id,
-                "project_revision": p["revision"],
                 "query": query,
                 "passages": [],
                 "tokenizer": "byte-v1",
@@ -746,7 +727,9 @@ class Store:
             }
             if len(seed_pages or []) > 200:
                 raise MaceError("LIMIT_EXCEEDED", "Provide at most 200 seed pages.")
-            search_result = self.search(project_id, query, 200, include_inactive=include_inactive)
+            search_result = self.search(
+                project_id, query, 200, include_inactive=include_inactive, include_sources=False
+            )
             result["truncated"] = search_result["next_cursor"] is not None
             ids = list(dict.fromkeys((seed_pages or []) + [i["concept_id"] for i in search_result["items"]]))
             visited = set()
@@ -756,6 +739,7 @@ class Store:
                     for row in db.execute(
                         "SELECT id FROM pages WHERE project=? AND diagnostic IS NULL", (project_id,)
                     )
+                    if not row["id"].startswith("references/") and not okf.reserved(row["id"] + ".md")
                 }
             for cid in ids:
                 if cid in visited:
@@ -767,7 +751,6 @@ class Store:
                 passage = {
                     "concept_id": cid,
                     "heading": page["title"],
-                    "revision": page["revision"],
                     "markdown": page["body"],
                     "sources": page["sources"],
                     "warnings": page["warnings"],
