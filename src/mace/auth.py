@@ -22,6 +22,7 @@ class Principal:
 
 principal_context = ContextVar("mace_principal", default=None)
 OWNER = Principal("owner", "human:owner", True, True)
+BROWSER_SESSION_SECONDS = 365 * 86400
 
 
 def authorize(principal, project_id, action):
@@ -38,10 +39,11 @@ class Credentials:
     def __init__(self, store):
         self.store = store
         self.lock = threading.RLock()
-        self.sessions = {}
         self.attempts = []
         self.pairing_code = None
         self.pairing_deadline = 0
+        with self.store.sql() as db:
+            db.execute("DELETE FROM browser_sessions WHERE expires <= ?", (time.time(),))
         self.new_pairing_code()
 
     def new_pairing_code(self):
@@ -65,18 +67,39 @@ class Credentials:
                     "AUTH_REQUIRED", "Invalid or expired pairing code. Run mace pair locally.", 401
                 )
             session, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-            self.sessions[hashlib.sha256(session.encode()).hexdigest()] = (csrf, time.monotonic() + 86400)
+            with self.store.sql() as db:
+                db.execute("DELETE FROM browser_sessions WHERE expires <= ?", (time.time(),))
+                db.execute(
+                    "INSERT INTO browser_sessions VALUES (?,?,?)",
+                    (
+                        hashlib.sha256(session.encode()).hexdigest(),
+                        csrf,
+                        int(time.time()) + BROWSER_SESSION_SECONDS,
+                    ),
+                )
             self.pairing_code = None
             return session, csrf
 
-    def session(self, token):
-        with self.lock:
-            entry = self.sessions.get(hashlib.sha256(token.encode()).hexdigest())
-            return entry[0] if entry and entry[1] > time.monotonic() else None
+    def session(self, token, remember=False):
+        if not token:
+            return None
+        key = hashlib.sha256(token.encode()).hexdigest()
+        with self.store.sql() as db:
+            entry = db.execute(
+                "SELECT csrf FROM browser_sessions WHERE hash=? AND expires>?", (key, time.time())
+            ).fetchone()
+            if entry and remember:
+                db.execute(
+                    "UPDATE browser_sessions SET expires=? WHERE hash=?",
+                    (int(time.time()) + BROWSER_SESSION_SECONDS, key),
+                )
+        return entry["csrf"] if entry else None
 
     def logout(self, token):
-        with self.lock:
-            self.sessions.pop(hashlib.sha256(token.encode()).hexdigest(), None)
+        with self.store.sql() as db:
+            db.execute(
+                "DELETE FROM browser_sessions WHERE hash=?", (hashlib.sha256(token.encode()).hexdigest(),)
+            )
 
     def create_client(self, label, writable=False):
         if not label.strip() or len(label) > 100:

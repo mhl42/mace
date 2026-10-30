@@ -50,6 +50,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, project TEXT, state TEXT, data TEXT);
             CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, label TEXT, hash TEXT UNIQUE,
                 writable INTEGER, revoked INTEGER DEFAULT 0, created TEXT);
+            CREATE TABLE IF NOT EXISTS browser_sessions (hash TEXT PRIMARY KEY, csrf TEXT, expires INTEGER);
             CREATE TABLE IF NOT EXISTS receipts (project TEXT, key TEXT, data TEXT,
                 PRIMARY KEY(project,key));
         """)

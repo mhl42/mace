@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import Headers
 
 from .archives import MAX_ARCHIVE, export_project, import_project
-from .auth import OWNER, Credentials, principal_context
+from .auth import BROWSER_SESSION_SECONDS, OWNER, Credentials, principal_context
 from .errors import MaceError
 from .fetch import MAX_INPUT
 from .jobs import Jobs
@@ -232,7 +232,7 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
         os.chmod(socket_path, 0o600)
         if announce:
             print(
-                f"Open http://{'[::1]' if host == '::1' else host}:{port}\nPairing code (10 minutes): {credentials.pairing_code}",
+                f"Open http://{'[::1]' if host == '::1' else host}:{port}\nNew browser pairing code (10 minutes): {credentials.pairing_code}",
                 flush=True,
             )
         try:
@@ -285,16 +285,24 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
     def health():
         return {"ok": True, "version": "0.1.0"}
 
+    def browser_response(token, csrf):
+        response = JSONResponse({"csrf": csrf})
+        response.set_cookie(
+            "mace_session", token, httponly=True, samesite="strict", max_age=BROWSER_SESSION_SECONDS
+        )
+        return response
+
     @app.post("/api/pair")
     def pair(data: Pair):
-        token, csrf = credentials.pair(data.code)
-        response = JSONResponse({"csrf": csrf})
-        response.set_cookie("mace_session", token, httponly=True, samesite="strict", max_age=86400)
-        return response
+        return browser_response(*credentials.pair(data.code))
 
     @app.get("/api/session")
     def session(request: Request):
-        return {"csrf": credentials.session(request.cookies.get("mace_session", ""))}
+        token = request.cookies.get("mace_session", "")
+        csrf = credentials.session(token, remember=True)
+        if not csrf:
+            raise MaceError("AUTH_REQUIRED", "Pair this browser with the local service.", 401)
+        return browser_response(token, csrf)
 
     @app.post("/api/logout")
     def logout(request: Request):

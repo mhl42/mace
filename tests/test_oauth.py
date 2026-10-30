@@ -291,22 +291,34 @@ def test_secret_client_and_oauth_revocation(client):
 
 
 @pytest.mark.parametrize("restart_port", [7820, 7822])
-def test_grants_survive_restart_but_browser_must_pair_again(tmp_path, restart_port):
+def test_grants_and_remembered_browser_survive_restart(tmp_path, restart_port):
     data = tmp_path / "oauth"
     app = create_app(data, start_workers=False)
     with TestClient(app, base_url=ORIGIN) as client:
         client.headers["Origin"] = ORIGIN
         response = client.post("/api/pair", json={"code": app.state.credentials.pairing_code})
         client.headers["X-Mace-CSRF"] = response.json()["csrf"]
+        browser_cookie = client.cookies["mace_session"]
         registered = register(client)
         code = approve(client, begin(client, registered))
         tokens = exchange(client, registered, code).json()
     restarted = create_app(data, port=restart_port, start_workers=False)
     with TestClient(restarted, base_url=f"http://127.0.0.1:{restart_port}") as client:
         assert client.get("/api/session").status_code == 401
+        client.headers["Cookie"] = "mace_session=" + browser_cookie
+        client.headers["Origin"] = f"http://127.0.0.1:{restart_port}"
+        client.headers["X-Mace-CSRF"] = response.json()["csrf"]
+        assert client.get("/api/session").status_code == 200
         if restart_port == 7820:
             assert call(client, tokens["access_token"]).status_code == 200
             assert refresh(client, registered, tokens["refresh_token"]).status_code == 200
+            grants_before = client.get("/api/clients").json()["items"]
+            request_id = begin(client, registered)
+            assert client.get("/api/oauth/requests/" + request_id).status_code == 200
+            # The remembered owner still has to approve every new connection.
+            assert client.get("/api/clients").json()["items"] == grants_before
+            code = approve(client, request_id)
+            assert exchange(client, registered, code).status_code == 200
         else:
             assert call(client, tokens["access_token"]).status_code == 401
             assert (

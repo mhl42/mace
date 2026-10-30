@@ -4,14 +4,14 @@ Validated on Linux on 2026-10-30 with Python 3.14.4, Node.js 22.23.1, the pinned
 
 ## Automated coverage
 
-**124 backend tests and four browser journeys passed.** The backend suite covers:
+**127 backend tests and four browser journeys passed.** The backend suite covers:
 
 - Project naming, identity, archive/unarchive, restart persistence, and isolated page/source/job/search/context retrieval.
 - Exact-byte optimistic revisions, simultaneous competing writers, current pages without stored page history, explicit page protection, idempotency, moves, relative links, and provenance preservation.
 - Seven actual process-exit fault points: before/after journal persistence, first/all file replacements, compact receipt persistence, and before/after index updates. Restart produces the full old or new change set, with a compact retry receipt and no retained page snapshots. A concurrent external edit is retained separately.
 - Valid and malformed external Markdown, unknown OKF types/metadata, v0.1 timestamps, single-mapping verification, YAML alias rejection, and reserved pages.
 - Full-project and OKF export/import, current-page portability, compact legacy-receipt migration, and omission of legacy page history, archive hash validation, traversal, duplicate paths, symlinks, and captured-source integrity checks.
-- Browser pairing, same-origin/CSRF enforcement, Host validation, redacted settings validation errors, secret-file permissions, client capability and revocation.
+- Browser pairing, remembered-browser restart persistence, cookie/server expiry renewal, durable logout and old-cookie rejection, independent browser sessions, exclusion from exports, same-origin/CSRF enforcement, Host validation, redacted settings validation errors, secret-file permissions, client capability and revocation.
 - OAuth discovery and dynamic registration, explicit paired-owner consent, read/write scope enforcement, PKCE and callback binding, authorization-code single use and expiry, access/refresh expiry, refresh rotation/downscoping/replay revocation, cross-client isolation, secret-based registration, issuer-bound errors, request size limits, manual-token compatibility, and restart persistence with resource binding across port changes.
 - MCP 2026-07-28 discovery and tool calls; 2025-11-25 initialization, all 14 tools, and nested page resources; simultaneous independent clients obtaining identical coherent context.
 - Complete context-envelope budgeting, empty results, explicit truncation, keyed source provenance, and exclusion of captured source text unless explicitly requested.
@@ -67,6 +67,6 @@ The raw measured result is retained in `docs/benchmark.json`. These are applicat
 - Broaden the document corpus, accessibility/browser matrix, crash campaigns, and concurrent-load measurements before general release.
 - Source/converter limits are configurable locally using environment variables; synthesis budgets are exposed in Settings. Byte-v1 is deliberately more conservative than typical model tokenizers. Oversized inputs fail with split guidance rather than automatic chunked synthesis.
 - Archive import currently accepts ZIP. An existing OKF directory can be zipped and imported; direct arbitrary filesystem-path import is intentionally absent from agent tools.
-- Browser sessions expire on restart. External filesystem edits are detected by polling, and simultaneous external-write conflicts require manual reconciliation of preserved copies.
+- Browser pairing persists in the operational database; restoring an old in-memory-session installation requires one new pairing. External filesystem edits are detected by polling, and simultaneous external-write conflicts require manual reconciliation of preserved copies.
 
 The implementation is usable locally; completion of the specification's release acceptance checklist should not be inferred from code and mock tests alone.

@@ -57,7 +57,7 @@ Default data directory: `~/Library/Application Support/MACE` on macOS and `~/.lo
 .venv/bin/mace pair --data-dir /path/to/mace-data
 ```
 
-Pairing codes expire after ten minutes and work once. Sessions expire after 24 hours or service restart. `mace pair` obtains a fresh code over an owner-only local Unix socket.
+Pairing codes expire after ten minutes and work once. The browser stays paired across MACE restarts. Its one-year session is renewed whenever the workspace opens; **Disconnect this browser** in Settings forgets it immediately. Clearing cookies, using a different browser profile or site address, or leaving it unused for a year requires pairing again. After upgrading from an older build with in-memory sessions, pair once more to create the remembered session. `mace pair` obtains a fresh code over an owner-only local Unix socket.
 
 ## Persistent background service
 

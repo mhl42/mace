@@ -516,6 +516,10 @@ function App() {
           <p className="muted small">
             Need a new code? Run <code>mace pair</code> on this computer.
           </p>
+          <p className="muted small">
+            This browser stays paired across MACE restarts. To forget it, use
+            Disconnect this browser in Settings & agents.
+          </p>
           <div className="local-note">
             <span className="status-dot" /> Runs on your machine. Your files
             stay yours.

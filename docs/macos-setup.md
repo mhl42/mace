@@ -57,6 +57,8 @@ MACE runs as a local Python service with a browser interface on Intel and Apple 
 
 ## Data and pairing
 
+Pair each browser profile once using the same site address (for example `http://127.0.0.1:7820`). MACE remembers that browser across service restarts and renews its one-year session when the workspace opens. **Disconnect this browser** in Settings forgets it; clearing cookies or a year of inactivity requires pairing again. After upgrading from the old in-memory session implementation, pair once more. OAuth approval for new agents remains explicit.
+
 The default data directory is `~/Library/Application Support/MACE`. If `XDG_DATA_HOME` is set, MACE instead uses `$XDG_DATA_HOME/mace`. Keep data outside the repository, and always quote paths containing spaces:
 
 ```bash
