@@ -2,10 +2,17 @@
 
 MACE exposes project knowledge through MCP. Start MACE and create a project before connecting a client. These examples use `http://127.0.0.1:7820/mcp`; use the exact endpoint shown in **Settings & agents** if your host or port differs.
 
+MACE accepts OAuth and manually configured bearer tokens at the same time. Choose one method for each client connection; there is no global authentication mode to switch.
+
+| Method | Client setup | Access credentials |
+| --- | --- | --- |
+| OAuth | Add the URL without a fixed bearer token, then start authentication | Browser approval; expiring access tokens and automatic refresh when supported |
+| Manual bearer token | Create a client token in MACE Settings and configure it in the agent | Fixed credential, valid until you revoke it |
+
 ## Connect with OAuth
 
-1. Add MACE's endpoint to your agent as a **Streamable HTTP** MCP server, with **OAuth** authentication. No copied token, external account, or OAuth client secret is needed for automatic registration.
-2. Choose **Connect**, **Authenticate**, or the client's login command below. The client registers itself and opens MACE's approval page in your browser.
+1. Add MACE's endpoint to your agent as a **Streamable HTTP** MCP server without a fixed Authorization header. Leave an optional **Bearer token** field blank. If the client has an authentication selector, choose OAuth; a separate OAuth selector is not required. No copied token, external account, or OAuth client secret is needed for automatic registration.
+2. Save the server, then choose **Authenticate**, **Sign in**, or the client's login command below. The client discovers OAuth from MACE's authentication challenge, registers itself, and opens MACE's approval page in your browser. Saving the URL alone may not start sign-in.
 3. If the browser isn't paired, enter the code printed by MACE, or run `mace pair` for a fresh one. Pairing alone does not grant the agent access.
 4. Check the client name, client ID, and callback URL. The name is supplied by the client. Choose **Read-only** or, if the agent requested it, **Read and write**, then click **Allow access**. **Deny** returns to the agent without granting access.
 5. Return to the agent and ask: **“Use MACE to list my projects.”** An empty list means the connection worked but no projects exist yet.
@@ -18,9 +25,17 @@ The browser pairing code proves ownership of this local MACE instance. It is sep
 
 MACE must run on the same machine as the MCP client process. `127.0.0.1` inside SSH, a container, or a cloud agent refers to that environment. MACE remains loopback-only: hosted ChatGPT Work and Claude web connectors cannot reach it directly. OAuth adds browser approval, not a public endpoint or relay. Claude Cowork's plugin setup is also separate from the legacy Claude Desktop configuration below.
 
+## ChatGPT app: local MCP connection
+
+For an MCP connection executed locally on your Mac, open the app's **Settings → MCP servers**, add a Streamable HTTP server, and enter MACE's endpoint. Leave the optional bearer-token field blank, save, and restart the connection. Then use **Authenticate** beside the saved server if that action is available in your app version. OAuth sign-in is a separate step from entering the server URL; the local HTTP dialog need not have an OAuth dropdown.
+
+If the app does not expose an authentication action and the Codex CLI is installed on that same Mac, use the URL-only configuration and `codex mcp login` command in the next section. Use exactly the server name saved in the app. OpenAI documents shared configuration for the app, CLI, and IDE extension on the same local Codex host. That configuration does not configure hosted ChatGPT Work or every chat mode. [Official local MCP setup](https://learn.chatgpt.com/docs/extend/mcp).
+
+The **Plugins → Add custom MCP server → Create as a plugin** form, with **Server URL** and **Tunnel** choices, is a separate plugin-registration path. Do not assume that it connects locally just because the ChatGPT app is on the same Mac. Hosted connections require a reachable endpoint or a configured tunnel, with a working OAuth path too. MACE does not yet provide that gateway. [Custom MCP plugin setup](https://developers.openai.com/api/docs/guides/custom-mcp-server), [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels).
+
 ## Codex app and CLI
 
-In the app, add a custom Streamable HTTP MCP server named `mace`, enter MACE's endpoint, select OAuth, and choose **Authenticate**. Complete MACE's browser approval and return to a new local chat.
+In the local MCP settings, add a Streamable HTTP server named `mace`, enter MACE's endpoint, and leave the bearer-token field blank. Save/restart the connection, then choose **Authenticate** if available or run the login command below. Complete MACE's browser approval and return to a new local chat.
 
 Alternatively, merge this into your personal `~/.codex/config.toml`:
 
@@ -140,14 +155,15 @@ MACE advertises discovery at `/.well-known/oauth-protected-resource/mcp` and `/.
 
 After connecting, use `list_projects`, select the intended `project_id`, then call `search`, `read_page`, or `get_context`. The browser's current project does not select the agent's project. `get_context` retrieves current concepts without automatically including captured source text; use `read_source` or explicit `seed_pages` for evidence. Read a page before updating it to obtain its current conflict-check hash. Page history is not stored. Pagination uses `next_cursor`.
 
-## Manual token fallback
+## Manual bearer token alternative
 
-For clients without usable OAuth support, create a separate client token in **Settings & agents → Agent connections → Manual client token**, choose its capability, and copy it immediately. Configure the HTTP header `Authorization: Bearer YOUR_MACE_CLIENT_TOKEN`. The token is shown once and stored as a hash. Existing tokens continue to work and can be revoked alongside OAuth connections. For OpenCode's fixed-header mode, set `oauth: false`. Keep credentials in private user configuration or environment variables, outside Git.
+Create a separate client token in **Settings & agents → Agent connections → Manual client token**, choose its capability, and copy it immediately. If the agent has a dedicated **Bearer token** field, paste the token itself there; if it takes HTTP headers instead, set `Authorization: Bearer YOUR_MACE_CLIENT_TOKEN`. The token is shown once and stored as a hash. It requires no OAuth sign-in and remains valid until revoked. Existing tokens continue to work and can be revoked alongside OAuth connections. For OpenCode's fixed-header mode, set `oauth: false`. Keep credentials in private user configuration or environment variables, outside Git.
 
 ## Verify and troubleshoot
 
 - **Connection refused:** start MACE, verify the port, and check that the client process runs on the same machine.
 - **No browser opens:** choose Authenticate or run the client's login command. Remove old manual authentication headers if switching to OAuth.
+- **Only a bearer-token field is shown:** for OAuth, leave it blank and save the URL first, then authenticate the saved connection. If the field is mandatory or the app has no login action, use the client's documented URL-only configuration/login command or a manual token; do not invent a token or assume the UI supports an OAuth selector.
 - **Approval expired / already used:** restart the agent's login flow; don't reuse an old approval URL or callback.
 - **Only read-only is offered:** the client requested only `mace:read`. Request both scopes and authorize a new connection for write access.
 - **401 / refresh rejected:** reconnect after owner revocation, expiry, or refresh-token reuse. In manual-token mode, verify the Bearer prefix and token value instead.

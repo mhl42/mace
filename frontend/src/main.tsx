@@ -1783,9 +1783,10 @@ function App() {
                 <code className="endpoint">{limits.mcp_endpoint}</code>
               </label>
               <p>
-                Choose OAuth in your agent and enter this endpoint. MACE opens
-                an approval page in your browser; pair it if needed, then choose
-                read-only or read/write access. No external account is required.
+                For OAuth, add this endpoint without a fixed bearer token, then
+                use your agent's Authenticate or Sign in action. Pair the
+                browser if needed, then approve read-only or read/write access.
+                No external account is required.
               </p>
               <details className="connection-guide">
                 <summary>

@@ -76,9 +76,9 @@ On Linux, the installer writes a user systemd unit with restart-on-failure, owne
 
 See the [client connection guide](docs/agent-connections.md) for Claude Code/Desktop, Codex, Pi, OpenCode, and other MCP clients, with configuration examples and troubleshooting. It is also available under **Settings & agents → Connection setup** in the app.
 
-Choose **OAuth** in your agent and enter the endpoint from **Settings & agents** (normally `http://127.0.0.1:7820/mcp`) using Streamable HTTP. Authenticate to open MACE’s browser approval page, pair the browser if needed, then approve read-only or read/write access. No external login account or copied token is required. Revoke approved connections in Settings.
+MACE supports both OAuth and manual bearer tokens. For **OAuth**, add the endpoint from **Settings & agents** (normally `http://127.0.0.1:7820/mcp`) using Streamable HTTP without a fixed bearer token. Save the server, then use the agent's Authenticate/Sign in action or login command to open MACE’s browser approval page. Pair the browser if needed, then approve read-only or read/write access. An OAuth dropdown is not required in the local HTTP dialog. No external login account or copied token is required. Revoke approved connections in Settings.
 
-For clients that need a fixed header, manual client tokens remain available in Settings:
+For a **manual bearer token**, create a client token in Settings. Paste the raw token into a dedicated Bearer token field, or configure this HTTP header. No OAuth sign-in is required for this method:
 
 ```text
 Authorization: Bearer YOUR_CLIENT_TOKEN
