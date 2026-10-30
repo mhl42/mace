@@ -76,13 +76,15 @@ On Linux, the installer writes a user systemd unit with restart-on-failure, owne
 
 See the [client connection guide](docs/agent-connections.md) for Claude Code/Desktop, Codex, Pi, OpenCode, and other MCP clients, with configuration examples and troubleshooting. It is also available under **Settings & agents → Connection setup** in the app.
 
-Create a token in **Settings & agents**. Use the displayed endpoint (normally `http://127.0.0.1:7820/mcp`) with Streamable HTTP and the header:
+Choose **OAuth** in your agent and enter the endpoint from **Settings & agents** (normally `http://127.0.0.1:7820/mcp`) using Streamable HTTP. Authenticate to open MACE’s browser approval page, pair the browser if needed, then approve read-only or read/write access. No external login account or copied token is required. Revoke approved connections in Settings.
+
+For clients that need a fixed header, manual client tokens remain available in Settings:
 
 ```text
 Authorization: Bearer YOUR_CLIENT_TOKEN
 ```
 
-Read-only is the default. Write-enabled clients can ingest sources and create/update cited concepts. Tokens are displayed once, stored only as hashes, and checked on every MCP request. OpenAI credentials are never MCP credentials.
+Read-only is the default. Write-enabled clients can ingest sources and create/update cited concepts; neither permission grants administration or API-key access. OAuth access tokens expire after fifteen minutes and refresh tokens rotate. OAuth adds local browser approval; hosted chats still require a separately configured reachable endpoint. Manual tokens are displayed once. Access/refresh tokens and authorization codes are stored as hashes, and connections are checked on every MCP request. OpenAI credentials are separate.
 
 The pinned official Python SDK is **mcp 2.3.0**. Tests cover **2026-07-28** discovery/calls and **2025-11-25** initialization/tools/resources. Each project-scoped call requires `project_id`; there is no global current project. See [the protocol and storage notes](docs/architecture.md).
 

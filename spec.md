@@ -29,7 +29,7 @@ The knowledge lives in ordinary Markdown files using the Open Knowledge Format (
 | Suggested stack | Python/FastAPI backend, official Python MCP SDK, SQLite, React/TypeScript UI, pluggable document converters. |
 | Repository | Private `MHL42/mace`, initially containing this specification and README only. |
 
-Future work includes multi-user authentication, project roles, cloud/VPS hosting, remote MCP authorization, semantic retrieval, and broader connectors. These are architectural considerations, not MVP deliverables.
+Future work includes multi-user authentication, project roles, cloud/VPS hosting, remote MCP deployment, semantic retrieval, and broader connectors. These are architectural considerations, not MVP deliverables.
 
 ## 3. Main user journeys
 
@@ -232,6 +232,12 @@ Desktop browsers are the primary target, with usable narrow-screen layouts. Prov
 Expose `http://127.0.0.1:7820/mcp` using Streamable HTTP. Use the official Python MCP SDK and pin a tested dependency version at implementation time. Target the published [2026-07-28 transport revision](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http), with SDK-supported 2025-11-25 compatibility tested for older local clients. Do not assume all clients support the same protocol era. If the chosen SDK cannot provide both, resolve and document the supported compatibility matrix before release.
 
 MCP clients authenticate with a local bearer token, separate from the OpenAI key. Each client has an audit label and a read-only or read/write capability. These are local integration credentials for one owner, not a multi-user roles system. Agent writes are an explicit capability selected when creating the token; read-only is the default. Long-running ingestion returns a job ID promptly and uses polling for status.
+
+OAuth connections use authorization code with S256 PKCE and the existing paired browser as the owner login. No external identity account is required. MCP discovery advertises local protected-resource and authorization-server metadata, dynamic client registration, token refresh, and revocation. The owner explicitly approves each connection as read-only (`mace:read`) or, when requested by the client, read/write (`mace:read mace:write`). Agents never gain browser administration access. Existing manually configured client tokens continue to work.
+
+OAuth authorization requests expire after ten minutes; codes are single-use and expire after two minutes. Access tokens expire after fifteen minutes. Refresh tokens expire after thirty days and rotate on use; replay revokes the connection. Codes, access tokens, and refresh tokens are stored as hashes. Client registration secrets required by the SDK are kept only in the owner-protected operational database. Grants and refresh credentials survive restart, while owner browser sessions must pair again. Approval requires a paired session and CSRF validation, is single-use, and binds the requested client, redirect URI, resource, and permissions. Unknown resources, unsafe callbacks, expired requests, cross-client exchanges, scope escalation, and replay are rejected. Owner Settings lists approved OAuth connections alongside manual client tokens and can revoke either immediately.
+
+The initial OAuth implementation supports SDK dynamic registration (public and secret-based clients), not remote client-metadata fetching. It remains loopback-only: OAuth does not add a public listener, relay, cloud account, or multi-user access.
 
 ### 9.2 Proposed tools
 

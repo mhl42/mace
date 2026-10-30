@@ -19,6 +19,7 @@ from .fetch import MAX_INPUT
 from .jobs import Jobs
 from .limits import BATCH_ITEMS, PDF_PAGES, SOURCE_TOKENS
 from .mcp_server import build_mcp
+from .oauth import OAuth
 from .provider import OpenAIProvider
 from .service import Service
 from .store import Store
@@ -68,6 +69,11 @@ class ClientCreate(StrictModel):
     writable: bool = False
 
 
+class OAuthDecision(StrictModel):
+    allow: bool
+    writable: bool = False
+
+
 class SettingsUpdate(StrictModel):
     model: str | None = None
     api_key: str | None = None
@@ -93,8 +99,8 @@ class Resolution(StrictModel):
 
 
 class Boundary:
-    def __init__(self, app, credentials, port):
-        self.app, self.credentials = app, credentials
+    def __init__(self, app, credentials, port, oauth):
+        self.app, self.credentials, self.oauth = app, credentials, oauth
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
         if port == 80:
             self.hosts |= {"127.0.0.1", "localhost", "[::1]"}
@@ -133,8 +139,10 @@ class Boundary:
             if path.startswith("/mcp"):
                 auth = headers.get("authorization", "")
                 if not auth.startswith("Bearer "):
-                    raise MaceError("AUTH_REQUIRED", "MCP requires a bearer token created in Settings.", 401)
-                principal = self.credentials.client(auth[7:])
+                    raise MaceError(
+                        "AUTH_REQUIRED", "Connect with OAuth or a client token from Settings.", 401
+                    )
+                principal = self.oauth.principal(auth[7:])
             elif path.startswith("/api") and path not in ("/api/pair", "/api/health"):
                 request = Request(scope)
                 session = request.cookies.get("mace_session", "")
@@ -155,15 +163,25 @@ class Boundary:
                 message = await receive()
                 if message["type"] == "http.request":
                     received += len(message.get("body", b""))
-                    if received > MAX_ARCHIVE + 1024 * 1024:
-                        raise MaceError(
-                            "LIMIT_EXCEEDED", "Request exceeds the 256 MiB batch/archive limit.", 413
-                        )
+                    limit = (
+                        65536
+                        if path in ("/authorize", "/token", "/register", "/revoke")
+                        else MAX_ARCHIVE + 1024 * 1024
+                    )
+                    if received > limit:
+                        raise MaceError("LIMIT_EXCEEDED", "Request exceeds the endpoint body limit.", 413)
                 return message
 
             await self.app(scope, bounded_receive, secure_send)
         except MaceError as exc:
-            await JSONResponse(exc.result(), status_code=exc.status)(scope, receive, secure_send)
+            challenge = {}
+            if path.startswith("/mcp") and exc.status == 401:
+                challenge["WWW-Authenticate"] = (
+                    f'Bearer resource_metadata="{self.oauth.origin}/.well-known/oauth-protected-resource/mcp"'
+                )
+            await JSONResponse(exc.result(), status_code=exc.status, headers=challenge)(
+                scope, receive, secure_send
+            )
         finally:
             if token_context is not None:
                 principal_context.reset(token_context)
@@ -172,10 +190,12 @@ class Boundary:
 def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=False, host="127.0.0.1"):
     store = Store(Path(data_dir))
     credentials = Credentials(store)
+    origin = f"http://{'[::1]' if host == '::1' else host}:{port}"
+    oauth = OAuth(store, credentials, origin)
     provider = provider or OpenAIProvider(credentials)
     jobs = Jobs(store, provider)
     service = Service(store, jobs)
-    mcp = build_mcp(service)
+    mcp = build_mcp(service, oauth)
     mcp_app = mcp.streamable_http_app(stateless_http=True, json_response=True, host=host)
 
     async def watcher():
@@ -239,7 +259,9 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
         service,
     )
     app.state.mcp = mcp
-    app.add_middleware(Boundary, credentials=credentials, port=port)
+    app.state.oauth = oauth
+    app.add_middleware(Boundary, credentials=credentials, port=port, oauth=oauth)
+    app.router.routes.extend(oauth.routes())
 
     @app.exception_handler(MaceError)
     async def error(request, exc):
@@ -280,6 +302,14 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
         response = JSONResponse({"ok": True})
         response.delete_cookie("mace_session")
         return response
+
+    @app.get("/api/oauth/requests/{request_id}")
+    def oauth_request(request_id: str):
+        return oauth.request(request_id)
+
+    @app.post("/api/oauth/requests/{request_id}")
+    def oauth_decision(request_id: str, data: OAuthDecision):
+        return oauth.decide(request_id, **data.model_dump())
 
     @app.get("/api/projects")
     def projects(cursor: str | None = None, limit: int = 100):
@@ -476,6 +506,7 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
             "batch_items": BATCH_ITEMS,
             "pdf_pages": PDF_PAGES,
             "source_tokens": SOURCE_TOKENS,
+            "mcp_endpoint": oauth.resource,
         }
 
     @app.get("/api/settings")

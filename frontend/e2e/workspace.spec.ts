@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 async function pair(page: any) {
   const code = execFileSync(
@@ -302,4 +303,102 @@ test("model selection persists and keeps a previously configured model available
     path: "/tmp/mace-model-and-connections.png",
     fullPage: true,
   });
+});
+
+test("OAuth pairs the owner, asks for consent, and creates a revocable connection", async ({
+  page,
+}) => {
+  const origin = "http://127.0.0.1:7821";
+  const callback = origin + "/oauth-test-callback";
+  const verifier = "browser-test-verifier-with-enough-length-for-PKCE-123456";
+  const registered = await page.request.post("/register", {
+    data: {
+      client_name: "Browser OAuth agent",
+      redirect_uris: [callback],
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+    },
+  });
+  expect(registered.status()).toBe(201);
+  const client = await registered.json();
+  const authorization = await page.request.get("/authorize", {
+    params: {
+      client_id: client.client_id,
+      redirect_uri: callback,
+      response_type: "code",
+      state: "browser-state",
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+      resource: origin + "/mcp",
+      scope: "mace:read mace:write",
+    },
+    maxRedirects: 0,
+  });
+  expect(authorization.status()).toBe(302);
+  await page.goto(authorization.headers().location);
+  await expect(
+    page.getByText("Pairing does not approve access.", { exact: false }),
+  ).toBeVisible();
+  const pairing = execFileSync(
+    "../.venv/bin/mace",
+    ["pair", "--data-dir", process.env.MACE_TEST_DATA!],
+    { encoding: "utf8" },
+  ).trim();
+  await page.getByLabel("Pairing code").fill(pairing);
+  await page.getByRole("button", { name: "Connect workspace" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Allow access to MACE?" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Browser OAuth agent", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Access level")).toHaveValue("read");
+  const pending = await (await page.request.get("/api/clients")).json();
+  expect(
+    pending.items.some((c: any) => c.label === "Browser OAuth agent"),
+  ).toBe(false);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  await page.getByLabel("Access level").selectOption("write");
+  await page.route("**/oauth-test-callback?*", (route) =>
+    route.fulfill({ contentType: "text/plain", body: "Connected" }),
+  );
+  await page.getByRole("button", { name: "Allow access", exact: true }).click();
+  await page.waitForURL("**/oauth-test-callback?*");
+  const returned = new URL(page.url());
+  expect(returned.searchParams.get("state")).toBe("browser-state");
+  expect(returned.searchParams.get("iss")).toBe(origin + "/");
+  const response = await page.request.post("/token", {
+    form: {
+      client_id: client.client_id,
+      grant_type: "authorization_code",
+      code: returned.searchParams.get("code")!,
+      code_verifier: verifier,
+      redirect_uri: callback,
+      resource: origin + "/mcp",
+    },
+  });
+  expect(response.status()).toBe(200);
+  const tokens = await response.json();
+  expect(tokens.scope).toBe("mace:read mace:write");
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Settings & agents", exact: true })
+    .click();
+  const connection = page
+    .locator(".client")
+    .filter({ hasText: "Browser OAuth agent" });
+  await expect(connection).toContainText("OAuth · Read and write");
+  await connection.getByRole("button", { name: "Revoke", exact: true }).click();
+  await expect(connection).toContainText("Revoked");
+  const denied = await page.request.post("/mcp", {
+    headers: { Authorization: "Bearer " + tokens.access_token },
+    data: {},
+  });
+  expect(denied.status()).toBe(401);
 });

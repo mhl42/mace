@@ -103,7 +103,7 @@ class Credentials:
         with self.store.sql() as db:
             return {
                 "items": [
-                    dict(r)
+                    {**dict(r), "method": "oauth" if r["id"].startswith("oauth-") else "token"}
                     for r in db.execute(
                         "SELECT id,label,writable,revoked,created FROM clients ORDER BY created DESC"
                     )

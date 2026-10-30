@@ -1,6 +1,6 @@
 # Implementation notes
 
-MACE is one FastAPI process with a React/TypeScript UI and the official MCP Python SDK mounted at `/mcp`. HTTP and MCP share application policy and storage through `Service`. Browser administration requires a paired owner session; MCP tokens can read or explicitly opt into writes. Every lookup is project-scoped. No agent request accepts a host filesystem path.
+MACE is one FastAPI process with a React/TypeScript UI and the official MCP Python SDK mounted at `/mcp`. HTTP and MCP share application policy and storage through `Service`. Browser administration requires a paired owner session; MCP clients connect through paired-browser OAuth or manual client tokens, with read-only or explicitly approved write access. Every lookup is project-scoped. No agent request accepts a host filesystem path.
 
 ## Durable files and operational state
 
@@ -8,7 +8,7 @@ MACE is one FastAPI process with a React/TypeScript UI and the official MCP Pyth
 <data-dir>/
   settings.json              model and budgets
   secrets.json               optional saved OpenAI key (0600)
-  state.sqlite               jobs, compact retry receipts, hashed clients, derived pages/FTS/links
+  state.sqlite               jobs, retry receipts, OAuth grants/credentials, clients, derived pages/FTS/links
   control.sock               owner-only local pairing control
   projects/<uuid>/
     project.json
@@ -22,7 +22,7 @@ MACE is one FastAPI process with a React/TypeScript UI and the official MCP Pyth
     staging/external-conflicts/<transaction-id>/
 ```
 
-Markdown and original source bytes are authoritative. Operational jobs/client records and compact idempotency receipts in SQLite must be backed up. Only current wiki pages are stored; completed page snapshots are not retained. SQLite FTS5, link edges, and page caches are derived. Schema migrations preserve operational records and rebuild derived tables; startup scans authoritative Markdown. The root directory is mode 0700 and atomic file writes create mode-0600 files. Tokens are random bearer credentials stored as SHA-256 hashes. An environment `OPENAI_API_KEY` overrides the saved key and is identified in Settings.
+Markdown and original source bytes are authoritative. Operational jobs/client records, OAuth grants and refresh credentials, and compact idempotency receipts in SQLite must be backed up. Only current wiki pages are stored; completed page snapshots are not retained. SQLite FTS5, link edges, and page caches are derived. Schema migrations preserve operational records and rebuild derived tables; startup scans authoritative Markdown. The root directory is mode 0700 and atomic file writes create mode-0600 files. Manual tokens, OAuth access/refresh tokens, authorization codes, and pending-approval identifiers are random opaque values stored as SHA-256 hashes. The SQLite file is mode 0600; SDK-issued confidential client registration secrets are kept in this owner-protected database. OAuth tables are operational records and are never exported. An environment `OPENAI_API_KEY` overrides the saved key and is identified in Settings.
 
 A process-wide advisory file lock rejects a second service on the same directory. Per-project reentrant locks serialize mutations and guard coherent reads; revision hashes are SHA-256 of exact bytes. Invalid external files are preserved and omitted from ordinary retrieval. A startup scan and five-second polling scan detect external modifications. Polling is used instead of an additional platform-specific watcher dependency.
 
@@ -37,6 +37,16 @@ A process-wide advisory file lock rejects a second service on the same directory
 Readers cannot observe the intermediate service publication. After the commit point, startup recovery rolls the entire journal forward before serving projects. A publication error makes the project unavailable until restart/recovery rather than serving mixed state. Temporary before/after images exist only while the recovery journal is pending; completed edits do not retain them. If a direct filesystem write is observed between staging and replacement, its bytes are retained under `staging/external-conflicts`; direct editors do not participate in locks. Stop editing that bundle, inspect the saved copy, and reconcile it manually. Concurrent external writers cannot receive the transactional guarantees of API/MCP writers.
 
 A service crash after publication but before job completion is reconciled using the job's publication receipt. On upgrade, retry metadata is migrated once from legacy history files into compact SQLite receipts. Existing legacy history files are left on disk but are no longer updated, exposed, or exported. Legacy full-project imports retain the current wiki and skip history files with a warning. Captures, extraction, and successful model proposals are persisted in job staging. An interrupted model call without a persisted proposal fails with an explicit warning that retry may incur another charge. A response cannot guarantee exactly-once provider billing.
+
+## OAuth connections
+
+`OAuth` provides the authorization-server storage and owner approval; the installed MCP SDK handles authorization request validation, client authentication, PKCE verification, and standard token responses. The SDK's resource-server middleware verifies tokens and resource binding. MACE's outer boundary also maps each request to the existing per-connection principal, so write policy and attribution are shared by manual and OAuth clients. OAuth grants never map to the owner administration principal.
+
+Public local metadata and `/register`, `/authorize`, `/token`, and `/revoke` endpoints support dynamic registration, authorization code with S256 PKCE, refresh rotation, and revocation. Authorize redirects to the normal UI with a ten-minute pending approval. Pairing establishes the owner session; the protected decision API additionally checks CSRF and requires an explicit allow/deny. Grants default to read-only and cannot exceed the scopes originally requested. The exact resource URL is persisted with each grant; moving MACE to a different endpoint requires a new approval. Registered HTTPS or loopback HTTP callbacks are validated by the SDK; the resource is always the canonical local `/mcp` URL. Issuer identifiers, including their trailing slash, match metadata and final redirects exactly.
+
+Codes expire after two minutes and are consumed transactionally. Access tokens expire after fifteen minutes. Refresh tokens expire after thirty days, rotate transactionally, cannot expand scopes, and retain spent hashes until expiry to detect replay. Reuse revokes the entire grant. Settings revocation invalidates both kinds immediately. Tokens/grants survive restart; owner browser sessions do not. Expired ephemeral records are pruned during registration, authorization, and token issuance. OAuth request bodies are capped at 64 KiB; registrations and pending approvals are bounded. Client names are untrusted display strings and callbacks are shown before approval.
+
+This is a single-owner local authorization server. It does not add remote ingress, third-party sign-in, identity assertions, or client-metadata fetching. Current clients use DCR; CIMD-only clients require a future addition. Host/Origin enforcement and loopback binding remain in place.
 
 ## Ingestion and trust
 

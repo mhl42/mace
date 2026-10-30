@@ -59,7 +59,7 @@ MCP ingestion does not read a local file path from the caller's machine. For PDF
 
 MACE fetches public URLs and extracts documents locally. It then sends the extracted text and relevant existing project excerpts to OpenAI using the API key and model configured in MACE. MACE validates the response and either publishes it or requests review. Sources and generated concepts become available together after validation; rejected, failed, or cancelled work leaves published knowledge unchanged.
 
-The calling agent may separately spend tokens reading or preparing a source. Its MCP token grants access but does not pay for MACE's synthesis. Search, reading, context retrieval, direct page writes, and bundle imports do not invoke MACE's synthesis provider.
+The calling agent may separately spend tokens reading or preparing a source. Its OAuth grant or manual MCP token grants access but does not pay for MACE's synthesis. Search, reading, context retrieval, direct page writes, and bundle imports do not invoke MACE's synthesis provider.
 
 ## Let the agent write finished pages
 

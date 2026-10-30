@@ -1,10 +1,10 @@
 # Validation and release status
 
-Validated on Linux on 2026-10-29 with Python 3.14.4, Node.js 22.23.1, the pinned `requirements.lock`, and `frontend/package-lock.json`. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key was used and no paid synthesis call was made.
+Validated on Linux on 2026-10-30 with Python 3.14.4, Node.js 22.23.1, the pinned `requirements.lock`, and `frontend/package-lock.json`. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key was used and no paid synthesis call was made.
 
 ## Automated coverage
 
-**98 backend tests and three browser journeys passed.** The backend suite covers:
+**124 backend tests and four browser journeys passed.** The backend suite covers:
 
 - Project naming, identity, archive/unarchive, restart persistence, and isolated page/source/job/search/context retrieval.
 - Exact-byte optimistic revisions, simultaneous competing writers, current pages without stored page history, explicit page protection, idempotency, moves, relative links, and provenance preservation.
@@ -12,6 +12,7 @@ Validated on Linux on 2026-10-29 with Python 3.14.4, Node.js 22.23.1, the pinned
 - Valid and malformed external Markdown, unknown OKF types/metadata, v0.1 timestamps, single-mapping verification, YAML alias rejection, and reserved pages.
 - Full-project and OKF export/import, current-page portability, compact legacy-receipt migration, and omission of legacy page history, archive hash validation, traversal, duplicate paths, symlinks, and captured-source integrity checks.
 - Browser pairing, same-origin/CSRF enforcement, Host validation, redacted settings validation errors, secret-file permissions, client capability and revocation.
+- OAuth discovery and dynamic registration, explicit paired-owner consent, read/write scope enforcement, PKCE and callback binding, authorization-code single use and expiry, access/refresh expiry, refresh rotation/downscoping/replay revocation, cross-client isolation, secret-based registration, issuer-bound errors, request size limits, manual-token compatibility, and restart persistence with resource binding across port changes.
 - MCP 2026-07-28 discovery and tool calls; 2025-11-25 initialization, all 14 tools, and nested page resources; simultaneous independent clients obtaining identical coherent context.
 - Complete context-envelope budgeting, empty results, explicit truncation, keyed source provenance, and exclusion of captured source text unless explicitly requested.
 - Durable ingestion, content deduplication, immutable replacement source versions, protected-page review, cancellation, invalid provenance, saved-proposal reuse, and explicit retry after an unknown provider outcome.
@@ -19,7 +20,7 @@ Validated on Linux on 2026-10-29 with Python 3.14.4, Node.js 22.23.1, the pinned
 - DNS answers containing private addresses, pinned numeric connections, public-to-private redirects, oversized transfers, compressed-response rejection, and converter kernel-level network denial.
 - Platform-specific data defaults, missing macOS isolation failing closed, LaunchAgent plist round-tripping with paths containing spaces, mocked service install/reload, and network denial inherited by converter children. Native macOS checks passed on both Apple Silicon and Intel GitHub runners.
 
-Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover pairing, projects, manual create/edit/preview, search, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, a 390-pixel viewport without horizontal overflow, synthesis-model selection and persistence, preservation of previously saved model IDs, and the bundled client connection guide.
+Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover pairing, projects, manual create/edit/preview, search, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, a 390-pixel viewport without horizontal overflow, synthesis-model selection and persistence, preservation of previously saved model IDs, the bundled client connection guide, and the OAuth pairing/consent/callback/token/revocation journey at a 390-pixel viewport.
 
 `ruff check`, `ruff format --check`, TypeScript compilation, Vite production build, and Python wheel/sdist builds are included. The built wheel contains the UI assets; a separate installed-wheel smoke check passed for backend startup, asset serving, pairing, and the project API. The [OCR-fix validation run](https://github.com/mhl42/mace/actions/runs/39947552765) passed the complete suite on Ubuntu 24.04, macOS 15 Apple Silicon, and macOS 15 Intel. The four OCR fixture tests exercise the `/tmp` path case that previously failed on macOS: MACE now resolves the generated image path before passing it to Tesseract, avoiding Leptonica’s temporary-path rewriting.
 
@@ -58,6 +59,7 @@ The raw measured result is retained in `docs/benchmark.json`. These are applicat
 
 ## Remaining release validation and deliberate limits
 
+- Run OAuth sign-in against the installed releases of external clients and test their credential-store/refresh behavior. HTTP integration and browser tests cover MACE itself, not every client implementation. OAuth is local-only; hosted chat access still requires a separate remote gateway.
 - Run an explicitly authorized live-model smoke test and review grounded synthesis for overlapping and contradictory real sources. Mock tests prove pipeline behavior and validation, not model factual quality.
 - Exercise the LaunchAgent on a real desktop, including login/logout and default data paths with spaces. Native macOS backend, OCR, browser, and packaging checks passed in CI; actual login-time service installation remains unverified. macOS extraction requires the deprecated but OS-provided `sandbox-exec`; it fails closed if unavailable and has no hard address-space cap.
 - Exercise the user systemd installer on the intended Linux desktop, including logout/boot behavior. The foreground service and packaged UI are tested; a persistent user daemon was not installed on this machine.

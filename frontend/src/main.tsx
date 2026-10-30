@@ -75,6 +75,7 @@ function App() {
     batch_items: 20,
     pdf_pages: 200,
     source_tokens: 100000,
+    mcp_endpoint: location.origin + "/mcp",
   });
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState<Project | null>(null);
@@ -111,6 +112,11 @@ function App() {
   const [clientLabel, setClientLabel] = useState("");
   const [writable, setWritable] = useState(false);
   const [newToken, setNewToken] = useState("");
+  const [oauthRequestId, setOauthRequestId] = useState(() =>
+    new URLSearchParams(location.search).get("oauth_request"),
+  );
+  const [oauthRequest, setOauthRequest] = useState<any | null>(null);
+  const [oauthWritable, setOauthWritable] = useState(false);
   const dirty = editing && draft !== originalDraft;
   const activeProject = useRef<string | null>(null);
   const pageRequest = useRef(0);
@@ -194,12 +200,26 @@ function App() {
       .catch(() => setPaired(false));
   }, []);
   useEffect(() => {
-    if (paired)
+    if (paired && !oauthRequestId)
       void run(async () => {
         await refreshProjects();
         setLimits(await api("/limits"));
       });
-  }, [paired]);
+  }, [paired, oauthRequestId]);
+  useEffect(() => {
+    if (!paired || !oauthRequestId) return;
+    let cancelled = false;
+    api("/oauth/requests/" + encodeURIComponent(oauthRequestId))
+      .then((request) => {
+        if (!cancelled) setOauthRequest(request);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [paired, oauthRequestId]);
   useEffect(() => {
     const listener = (e: BeforeUnloadEvent) => {
       if (dirty) {
@@ -457,7 +477,11 @@ function App() {
             <br />
             Connected.
           </h1>
-          <p>Pair this browser with your local MACE service to get started.</p>
+          <p>
+            {oauthRequestId
+              ? "Pair this browser to review the agent’s access request. Pairing does not approve access."
+              : "Pair this browser with your local MACE service to get started."}
+          </p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -497,6 +521,102 @@ function App() {
             stay yours.
           </div>
         </div>
+      </main>
+    );
+
+  if (oauthRequestId)
+    return (
+      <main className="pair-shell">
+        <section
+          className="pair-card oauth-consent"
+          aria-labelledby="oauth-title"
+        >
+          <div className="brand-mark">
+            <LockKeyhole />
+          </div>
+          <p className="eyebrow">CONNECT AN AGENT</p>
+          <h1 id="oauth-title">Allow access to MACE?</h1>
+          {oauthRequest ? (
+            <>
+              <p>
+                <strong>{oauthRequest.client_name}</strong> wants to access your
+                knowledge across all projects.
+              </p>
+              <p className="muted small">
+                The name is supplied by the connecting app. Check its client ID
+                and callback before approving.
+              </p>
+              <label>
+                Client ID
+                <code className="endpoint">{oauthRequest.client_id}</code>
+              </label>
+              <label>
+                Return to
+                <code className="endpoint">{oauthRequest.redirect_uri}</code>
+              </label>
+              <label>
+                Access level
+                <select
+                  value={oauthWritable ? "write" : "read"}
+                  onChange={(e) => setOauthWritable(e.target.value === "write")}
+                >
+                  <option value="read">Read-only</option>
+                  {oauthRequest.requested_scopes.includes("mace:write") && (
+                    <option value="write">Read and write</option>
+                  )}
+                </select>
+              </label>
+              <p>
+                {oauthWritable
+                  ? "This agent can search and read knowledge, add sources, and create or update wiki pages."
+                  : "This agent can search and read wiki pages, context, and captured sources."}
+              </p>
+              <p className="muted small">
+                You can revoke access in Settings & agents. This does not grant
+                access to API keys or administration.
+              </p>
+              <div className="actions">
+                {[true, false].map((allow) => (
+                  <button
+                    key={String(allow)}
+                    className={allow ? "primary" : ""}
+                    disabled={busy}
+                    onClick={() =>
+                      void run(async () => {
+                        const result = await api(
+                          "/oauth/requests/" +
+                            encodeURIComponent(oauthRequestId),
+                          "POST",
+                          { allow, writable: oauthWritable },
+                        );
+                        location.assign(result.redirect_uri);
+                      })
+                    }
+                  >
+                    {allow ? "Allow access" : "Deny"}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : !error ? (
+            <p>Loading access request…</p>
+          ) : null}
+          {error && (
+            <p role="alert" className="error">
+              {error}
+            </p>
+          )}
+          <button
+            className="ghost"
+            onClick={() => {
+              history.replaceState(null, "", "/");
+              setOauthRequestId(null);
+              setError("");
+            }}
+          >
+            Return to workspace
+          </button>
+        </section>
       </main>
     );
 
@@ -1660,11 +1780,12 @@ function App() {
               </div>
               <label>
                 MCP endpoint
-                <code className="endpoint">{location.origin}/mcp</code>
+                <code className="endpoint">{limits.mcp_endpoint}</code>
               </label>
               <p>
-                Create a separate credential for each agent. Read-only access is
-                the default.
+                Choose OAuth in your agent and enter this endpoint. MACE opens
+                an approval page in your browser; pair it if needed, then choose
+                read-only or read/write access. No external account is required.
               </p>
               <details className="connection-guide">
                 <summary>
@@ -1677,6 +1798,10 @@ function App() {
                   </Markdown>
                 </div>
               </details>
+              <h3>Manual client token</h3>
+              <p className="muted small">
+                For clients that require a fixed authentication header.
+              </p>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -1743,6 +1868,7 @@ function App() {
                     <span>
                       <strong>{c.label}</strong>
                       <small>
+                        {c.method === "oauth" ? "OAuth · " : "Token · "}
                         {c.revoked
                           ? "Revoked"
                           : c.writable
@@ -1757,7 +1883,7 @@ function App() {
                         void run(async () => {
                           await api("/clients/" + c.id, "DELETE");
                           setClients((await api("/clients")).items);
-                          setNotice("Client token revoked.");
+                          setNotice("Connection revoked.");
                         })
                       }
                     >

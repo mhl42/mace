@@ -1165,6 +1165,17 @@ code {
   border-radius: 6px;
   font-size: 12px;
   font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.oauth-consent {
+  max-width: 100%;
+}
+.oauth-consent label {
+  margin-top: 18px;
+}
+.oauth-consent .actions {
+  margin: 22px 0;
+  flex-wrap: wrap;
 }
 .token-box {
   padding: 19px;

@@ -35,6 +35,7 @@ class Store:
         self._registry_lock = threading.RLock()
         self._db_lock = threading.RLock()
         self.db = sqlite3.connect(self.root / "state.sqlite", check_same_thread=False)
+        os.chmod(self.root / "state.sqlite", 0o600)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
             PRAGMA journal_mode=WAL;
