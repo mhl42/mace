@@ -160,35 +160,28 @@ small,
   background: none;
   border: 0;
   color: #f1f7f2;
-  justify-content: flex-start;
-  padding: 0 10px 36px;
-  gap: 12px;
-  letter-spacing: 2px;
-  font-size: 22px;
-  font-weight: 650;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 0 10px 30px;
+  gap: 8px;
   text-align: left;
 }
 .brand:hover {
   background: none;
   border-color: transparent;
 }
+.brand-logo {
+  display: block;
+  width: 164px;
+  height: auto;
+}
 .brand small {
   display: block;
+  margin-left: 56px;
   font-size: 7px;
   letter-spacing: 1.7px;
   color: #93b4a4;
   font-weight: 500;
-}
-.brand-mark {
-  width: 39px;
-  height: 39px;
-  border-radius: 11px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: #d5ebdb;
-  color: #27543f;
-  flex: none;
 }
 .nav-item {
   width: 100%;
@@ -1302,7 +1295,11 @@ code {
   padding: 43px;
   box-shadow: 0 15px 70px #4564380a;
 }
-.pair-card > .brand-mark {
+.pair-logo {
+  display: block;
+  width: 180px;
+  max-width: 100%;
+  height: auto;
   margin-bottom: 27px;
 }
 .pair-card h1 {
@@ -1428,16 +1425,13 @@ code {
   }
   .brand {
     padding: 0 12px 0 0;
-    font-size: 18px;
     margin-right: auto;
   }
   .brand small {
     display: none;
   }
-  .brand-mark {
-    width: 30px;
-    height: 30px;
-    border-radius: 7px;
+  .brand-logo {
+    width: 124px;
   }
   .sidebar > .nav-item {
     width: auto;
@@ -1612,8 +1606,8 @@ code {
   .sidebar-bottom .nav-item svg {
     width: 14px;
   }
-  .brand {
-    font-size: 16px;
+  .brand-logo {
+    width: 108px;
   }
   .principles {
     grid-template-columns: 1fr;

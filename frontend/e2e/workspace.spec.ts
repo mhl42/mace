@@ -9,11 +9,29 @@ async function pair(page: any) {
     { encoding: "utf8" },
   ).trim();
   await page.goto("/");
+  await expect
+    .poll(() =>
+      page
+        .getByRole("img", { name: "MACE", exact: true })
+        .evaluate(
+          (image: HTMLImageElement) => image.complete && image.naturalWidth > 0,
+        ),
+    )
+    .toBe(true);
   await page.getByLabel("Pairing code").fill(code);
   await page.getByRole("button", { name: "Connect workspace" }).click();
   await expect(
     page.getByRole("heading", { name: "Knowledge starts here." }),
   ).toBeVisible();
+  await expect
+    .poll(() =>
+      page
+        .locator(".brand-logo")
+        .evaluate(
+          (image: HTMLImageElement) => image.complete && image.naturalWidth > 0,
+        ),
+    )
+    .toBe(true);
 }
 
 test("pair, create, edit, search, ingestion, and agent settings", async ({

@@ -468,9 +468,13 @@ function App() {
     return (
       <main className="pair-shell">
         <div className="pair-card">
-          <div className="brand-mark">
-            <Layers3 />
-          </div>
+          <img
+            className="pair-logo"
+            src="/assets-ui/brand/mace-logo.svg"
+            alt="MACE"
+            width="180"
+            height="45"
+          />
           <p className="eyebrow">MULTI-AGENT CONTEXT ENGINE</p>
           <h1>
             Your knowledge.
@@ -535,9 +539,13 @@ function App() {
           className="pair-card oauth-consent"
           aria-labelledby="oauth-title"
         >
-          <div className="brand-mark">
-            <LockKeyhole />
-          </div>
+          <img
+            className="pair-logo"
+            src="/assets-ui/brand/mace-logo.svg"
+            alt="MACE"
+            width="180"
+            height="45"
+          />
           <p className="eyebrow">CONNECT AN AGENT</p>
           <h1 id="oauth-title">Allow access to MACE?</h1>
           {oauthRequest ? (
@@ -627,13 +635,19 @@ function App() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <button className="brand" onClick={() => navigate("projects")}>
-          <span className="brand-mark">
-            <Layers3 size={23} />
-          </span>
-          <span>
-            MACE<small>SHARED KNOWLEDGE</small>
-          </span>
+        <button
+          className="brand"
+          aria-label="MACE home"
+          onClick={() => navigate("projects")}
+        >
+          <img
+            className="brand-logo"
+            src="/assets-ui/brand/mace-logo-light.svg"
+            alt=""
+            width="164"
+            height="41"
+          />
+          <small>SHARED KNOWLEDGE</small>
         </button>
         <button
           className={"nav-item " + (view === "projects" ? "active" : "")}

@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="frontend/public/assets-ui/brand/mace-logo-light.svg">
+    <img src="frontend/public/assets-ui/brand/mace-logo.svg" alt="MACE" width="420">
+  </picture>
+</p>
+
 # MACE — Multi-Agent Context Engine
 
 MACE is a local, single-user MVP for sharing context between AI agents such as Claude Code, Pi, and Codex. It gives those agents a common knowledge workspace, so you can carry context between tools without repeatedly copying it into each one. It also organizes that knowledge logically by project in a cited Markdown wiki that humans can browse, search, and edit.

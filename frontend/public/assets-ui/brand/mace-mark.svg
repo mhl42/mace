@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-35 -65 500 500" role="img" aria-labelledby="title">
+  <title id="title">MACE</title>
+  <rect x="-35" y="-65" width="500" height="500" rx="95" fill="#f4f7f0"/>
+  <g transform="translate(43 37) scale(.8)"><path fill="#8ead9c" d="M202 99L379 4C401-8 430 7 430 31V335C430 360 414 374 392 361L333 321Q316 312 316 295V192Q316 173 301 162Z"/><path fill="#256c57" d="M0 48C0 24 28 7 50 20L290 166Q303 174 303 191V310L148 204V295Q148 310 134 318L34 365Q17 373 6 359Q0 352 0 336Z"/></g>
+</svg>
