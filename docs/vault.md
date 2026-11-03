@@ -37,6 +37,26 @@ access requests**, including the configured client name, connection ID, and
 agent-stated purpose. The purpose is descriptive, not an enforceable restriction
 on the agent's later behavior.
 
+Each `request_vault_access` response includes an `approval_url` such as
+`http://127.0.0.1:7820/?vault_request=<request-id>`, using the service's configured
+host and port. The agent can open it with its client's browser-opening capability
+or present it as a clickable link. MACE does not launch a browser on the server.
+
+The focused page pairs the browser if needed, displays the requesting connection,
+agent-stated purpose, and requested access, and asks for the vault passphrase (or
+recovery key). Decryption happens locally in that page. After unlocking, choose
+the document and review the exact fields or full-file disclosure before explicitly
+approving. Opening the link, pairing, and unlocking do not approve access. Denial
+is available without unlocking. The passphrase and recovery key never enter the
+URL, backend requests, or agent conversation.
+
+The focused page clears its unlocked state immediately after approval or denial.
+Its approved response remains available for the agent's one-time collection even
+after the page is closed. Hiding/leaving the page during an active delivery cancels
+only that request; unrelated approvals remain available. Expired, revoked,
+already-decided, and unknown requests do not offer an unlock/approval form.
+Reloading a remembered, paired browser still requires unlocking again.
+
 Example MCP calls:
 
 ```json

@@ -198,7 +198,7 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
     oauth = OAuth(store, credentials, origin)
     provider = provider or OpenAIProvider(credentials)
     jobs = Jobs(store, provider)
-    service = Service(store, jobs)
+    service = Service(store, jobs, origin)
     vault = service.vault
     mcp = build_mcp(service, oauth)
     mcp_app = mcp.streamable_http_app(stateless_http=True, json_response=True, host=host)
@@ -334,11 +334,18 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
 
     @app.post("/api/vault/lock")
     def vault_lock(data: Lock | None = None):
-        return vault.clear_disclosures(request_id=data.request_id if data else None)
+        return vault.clear_disclosures(
+            request_id=data.request_id if data else None,
+            request_only=data.request_only if data else False,
+        )
 
     @app.get("/api/vault/requests")
     def vault_requests():
         return vault.pending()
+
+    @app.get("/api/vault/requests/{request_id}")
+    def vault_approval(request_id: str):
+        return vault.approval(request_id)
 
     @app.post("/api/vault/requests/{request_id}")
     def vault_decide(request_id: str, data: Decision):

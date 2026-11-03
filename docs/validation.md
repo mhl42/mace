@@ -52,6 +52,20 @@ error-result cleanup, and a bounded aggregate budget for uncollected responses.
 The original failure left agent requests pending after a browser delivery error;
 failed deliveries now end the request with a specific error code.
 
+Approval-link checks cover the configured service origin, owner authentication,
+side-effect-free request details without disclosure payloads, expired/revoked
+links, and scoped cancellation that preserves unrelated approvals. Chromium also
+opens the URL in a fresh browser context, pairs it, rejects an incorrect passphrase,
+unlocks without granting access, previews only requested fields, and approves
+fields and complete files. Closing the finished page preserves collection;
+subsequent pages remain locked. Denial without unlocking and unknown links are
+covered, along with checks that unlock secrets never enter browser POST bodies.
+The approval-page regression run passed 143 backend tests (the four Tesseract
+cases remained excluded) and all five Chromium journeys, plus formatting, lint,
+TypeScript, frontend, and package builds. Unrelated workspace journeys reuse a
+paired test session so fresh-browser vault and OAuth checks stay within the
+production pairing rate limit.
+
 ## Extraction matrix
 
 Fixtures are generated deterministically in `tests/test_ingestion.py` so their contents can be reviewed in source. Tests run the actual bounded subprocess converter, not mocked extraction.

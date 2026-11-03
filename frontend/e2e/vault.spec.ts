@@ -456,6 +456,210 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   await expect(
     page.getByRole("heading", { name: "Private passport", exact: true }),
   ).toBeVisible();
+  // Approval URLs work in a fresh browser and keep unlocking separate from consent.
+  const focusedRequest = await call("request_vault_access", {
+    purpose: "Complete an application",
+    fields: ["number"],
+  });
+  const approvalUrl = focusedRequest.structuredContent.approval_url;
+  expect(new URL(approvalUrl).origin).toBe(origin);
+  expect(new URL(approvalUrl).searchParams.get("vault_request")).toBe(
+    focusedRequest.structuredContent.request_id,
+  );
+  const approvalContext = await page
+    .context()
+    .browser()!
+    .newContext({ viewport: { width: 390, height: 844 } });
+  let approvalPage = await approvalContext.newPage();
+  const approvalBodies: string[] = [];
+  approvalContext.on("request", (request) => {
+    if (request.method() === "POST")
+      approvalBodies.push(request.postData() || "");
+  });
+  approvalContext.on("page", (p) =>
+    p.on("pageerror", (e) => errors.push(e.message)),
+  );
+  approvalPage.on("pageerror", (e) => errors.push(e.message));
+  await approvalPage.goto(approvalUrl);
+  await expect(
+    approvalPage.getByText("Pairing does not approve access.", {
+      exact: false,
+    }),
+  ).toBeVisible();
+  expect(
+    (
+      await approvalPage.request.get(
+        `/api/vault/requests/${focusedRequest.structuredContent.request_id}`,
+      )
+    ).status(),
+  ).toBe(401);
+  const approvalPairing = execFileSync(
+    "../.venv/bin/mace",
+    ["pair", "--data-dir", process.env.MACE_TEST_DATA!],
+    { encoding: "utf8" },
+  ).trim();
+  await approvalPage.getByLabel("Pairing code").fill(approvalPairing);
+  await approvalPage.getByRole("button", { name: "Connect workspace" }).click();
+  await expect(
+    approvalPage.getByRole("heading", { name: "Approve vault access?" }),
+  ).toBeVisible();
+  await expect(
+    approvalPage.getByText("Visa assistant", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    approvalPage.getByRole("heading", { name: "Add a confidential document" }),
+  ).toHaveCount(0);
+  expect(
+    (
+      await call("collect_vault_response", {
+        request_id: focusedRequest.structuredContent.request_id,
+      })
+    ).structuredContent.status,
+  ).toBe("pending");
+  await approvalPage
+    .getByLabel("Vault passphrase", { exact: true })
+    .fill("incorrect approval passphrase");
+  await approvalPage
+    .getByRole("button", { name: "Unlock vault", exact: true })
+    .click();
+  await expect(approvalPage.getByRole("alert")).toContainText(
+    "Could not unlock",
+    { timeout: 30000 },
+  );
+  expect(
+    (
+      await call("collect_vault_response", {
+        request_id: focusedRequest.structuredContent.request_id,
+      })
+    ).structuredContent.status,
+  ).toBe("pending");
+  await approvalPage
+    .getByLabel("Vault passphrase", { exact: true })
+    .fill(password);
+  await approvalPage
+    .getByRole("button", { name: "Unlock vault", exact: true })
+    .click();
+  await expect(approvalPage.getByLabel("Document to share")).toBeVisible({
+    timeout: 30000,
+  });
+  expect(
+    (
+      await call("collect_vault_response", {
+        request_id: focusedRequest.structuredContent.request_id,
+      })
+    ).structuredContent.status,
+  ).toBe("pending");
+  await approvalPage
+    .getByLabel("Document to share")
+    .selectOption({ label: "Private passport" });
+  await expect(approvalPage.getByText(number, { exact: true })).toBeVisible();
+  await expect(approvalPage.getByText("Jane Doe", { exact: true })).toHaveCount(
+    0,
+  );
+  expect(
+    await approvalPage.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  await approvalPage.screenshot({
+    path: "/tmp/mace-vault-approval-mobile.png",
+    fullPage: true,
+  });
+  await approvalPage
+    .getByRole("button", { name: "Share requested fields once" })
+    .click();
+  await expect(
+    approvalPage.getByRole("heading", { name: "Vault access approved" }),
+  ).toBeVisible();
+  await expect(approvalPage.getByRole("status")).toContainText(
+    "The vault is locked",
+  );
+  await expect(approvalPage.getByText(number, { exact: true })).toHaveCount(0);
+  await expect(approvalPage.getByLabel("Document to share")).toHaveCount(0);
+  // Closing the approval tab must preserve the one-time result for the agent.
+  await approvalPage.close();
+  const focusedResponse = await call("collect_vault_response", {
+    request_id: focusedRequest.structuredContent.request_id,
+  });
+  expect(focusedResponse.structuredContent.payload).toEqual({
+    fields: { number },
+  });
+  expect(
+    (
+      await call("collect_vault_response", {
+        request_id: focusedRequest.structuredContent.request_id,
+      })
+    ).isError,
+  ).toBe(true);
+
+  // Denial requires no decryption, and a remembered pairing never remembers keys.
+  const denyRequest = await call("request_vault_access", {
+    purpose: "Read a scan",
+    mode: "document",
+  });
+  approvalPage = await approvalContext.newPage();
+  await approvalPage.goto(denyRequest.structuredContent.approval_url);
+  await expect(
+    approvalPage.getByRole("heading", { name: "Approve vault access?" }),
+  ).toBeVisible();
+  await expect(
+    approvalPage.getByLabel("Vault passphrase", { exact: true }),
+  ).toHaveValue("");
+  await approvalPage.getByRole("button", { name: "Deny request" }).click();
+  await expect(
+    approvalPage.getByRole("heading", { name: "Vault request denied" }),
+  ).toBeVisible();
+  expect(
+    (
+      await call("collect_vault_response", {
+        request_id: denyRequest.structuredContent.request_id,
+      })
+    ).structuredContent.status,
+  ).toBe("denied");
+
+  // The dedicated page also supports complete file approval with recovery unlocking.
+  const fileRequest = await call("request_vault_access", {
+    purpose: "Attach a passport",
+    mode: "document",
+  });
+  await approvalPage.goto(fileRequest.structuredContent.approval_url);
+  await approvalPage.getByLabel("Use recovery key", { exact: true }).check();
+  await approvalPage.getByLabel("Recovery key", { exact: true }).fill(recovery);
+  await approvalPage
+    .getByRole("button", { name: "Unlock vault", exact: true })
+    .click();
+  await expect(approvalPage.getByLabel("Document to share")).toBeVisible();
+  await approvalPage
+    .getByLabel("Document to share")
+    .selectOption({ label: "Private passport" });
+  await approvalPage
+    .getByRole("button", { name: "Share entire document once" })
+    .click();
+  await expect(
+    approvalPage.getByRole("heading", { name: "Vault access approved" }),
+  ).toBeVisible();
+  await approvalPage.goto("/?vault_request=" + "f".repeat(48));
+  await expect(
+    approvalPage.getByRole("heading", { name: "Approval unavailable" }),
+  ).toBeVisible();
+  await expect(
+    approvalPage.getByRole("button", { name: "Unlock vault", exact: true }),
+  ).toHaveCount(0);
+  const approvedFile = await call("collect_vault_response", {
+    request_id: fileRequest.structuredContent.request_id,
+  });
+  expect(
+    Buffer.from(
+      approvedFile.structuredContent.payload.data_base64,
+      "base64",
+    ).toString(),
+  ).toBe(document);
+  await approvalContext.close();
+  for (const body of approvalBodies) {
+    expect(body).not.toContain(password);
+    expect(body).not.toContain("incorrect approval passphrase");
+    expect(body).not.toContain(recovery);
+  }
   expect(errors).toEqual([]);
   await page.request.delete("/api/clients/" + agent.id, { headers });
   await page.request.delete("/api/clients/" + other.id, { headers });

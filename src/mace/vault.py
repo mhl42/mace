@@ -85,6 +85,7 @@ class Decision(Strict):
 
 class Lock(Strict):
     request_id: str | None = Field(default=None, max_length=48)
+    request_only: bool = False
 
 
 def decode(value):
@@ -95,8 +96,9 @@ def decode(value):
 
 
 class Vault:
-    def __init__(self, store):
+    def __init__(self, store, origin="http://127.0.0.1:7820"):
         self.store = store
+        self.origin = origin.rstrip("/")
         self.lock = threading.RLock()
         self.requests = {}
         self.epoch = 0
@@ -218,10 +220,32 @@ class Vault:
             }
             return {
                 "request_id": request_id,
+                "approval_url": f"{self.origin}/?vault_request={request_id}",
                 "status": "pending",
                 "expires_in": REQUEST_SECONDS,
                 "limits": limits(),
             }
+
+    def approval(self, request_id):
+        """Owner-only request details. Reading never grants or consumes access."""
+        with self.lock:
+            self.prune()
+            entry = self.requests.get(request_id)
+            if not entry:
+                raise MaceError("NOT_FOUND", "Vault request unavailable or expired.", 404)
+            result = {
+                key: entry[key]
+                for key in ("id", "client_id", "client_label", "purpose", "mode", "fields", "status")
+            }
+            result.update(
+                epoch=self.epoch,
+                limits=limits(),
+                expires_in=max(0, int(entry["deadline"] - time.monotonic())),
+            )
+            if entry["status"] == "failed":
+                code = entry["error_code"]
+                result["error"] = {"code": code, "message": FAILURES[code]}
+            return result
 
     def pending(self):
         with self.lock:
@@ -302,10 +326,15 @@ class Vault:
                     result["payload"] = entry["payload"]
             return result
 
-    def clear_disclosures(self, request_id=None, cause="VAULT_LOCKED"):
+    def clear_disclosures(self, request_id=None, cause="VAULT_LOCKED", request_only=False):
         with self.lock:
-            self.epoch += 1
+            if request_only and not request_id:
+                raise MaceError("VALIDATION_ERROR", "A request ID is required for a scoped lock.")
+            if not request_only:
+                self.epoch += 1
             for key, entry in list(self.requests.items()):
+                if request_only and key != request_id:
+                    continue
                 if entry["status"] == "approved" or (key == request_id and entry["status"] == "pending"):
                     self._fail(entry, cause)
         return {"ok": True}

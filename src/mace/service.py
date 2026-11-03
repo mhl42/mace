@@ -7,9 +7,9 @@ from .vault import Vault
 class Service:
     """Shared application policy for HTTP and MCP; adapters never write files."""
 
-    def __init__(self, store, jobs):
+    def __init__(self, store, jobs, origin="http://127.0.0.1:7820"):
         self.store, self.jobs = store, jobs
-        self.vault = Vault(store)
+        self.vault = Vault(store, origin)
 
     def call(self, name, principal, **args):
         writes = {"ingest_url", "ingest_text", "create_page", "update_page", "cancel_job"}

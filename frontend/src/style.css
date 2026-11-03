@@ -1014,6 +1014,26 @@ code {
   padding: 16px;
   background: var(--accent-light);
 }
+.vault-approval form {
+  margin: 24px 0;
+}
+.vault-approval button {
+  margin: 6px 6px 6px 0;
+}
+.vault-approval .vault-approval-check {
+  flex-direction: row;
+  align-items: center;
+}
+.vault-approval-check input {
+  width: auto;
+}
+.vault-approval dl {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.vault-approval dd {
+  margin: 0 0 14px;
+}
 .vault dl > div {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);

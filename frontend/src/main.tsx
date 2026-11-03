@@ -28,6 +28,7 @@ import agentConnectionsGuide from "../../docs/agent-connections.md?raw";
 import ingestionGuide from "../../docs/ingestion.md?raw";
 import "./style.css";
 import { Vault } from "./Vault";
+import { VaultApproval } from "./VaultApproval";
 
 type Project = {
   id: string;
@@ -117,6 +118,9 @@ function App() {
     new URLSearchParams(location.search).get("oauth_request"),
   );
   const [oauthRequest, setOauthRequest] = useState<any | null>(null);
+  const [vaultRequestId] = useState(() =>
+    new URLSearchParams(location.search).get("vault_request"),
+  );
   const [oauthWritable, setOauthWritable] = useState(false);
   const dirty = editing && draft !== originalDraft;
   const activeProject = useRef<string | null>(null);
@@ -201,12 +205,12 @@ function App() {
       .catch(() => setPaired(false));
   }, []);
   useEffect(() => {
-    if (paired && !oauthRequestId)
+    if (paired && !oauthRequestId && !vaultRequestId)
       void run(async () => {
         await refreshProjects();
         setLimits(await api("/limits"));
       });
-  }, [paired, oauthRequestId]);
+  }, [paired, oauthRequestId, vaultRequestId]);
   useEffect(() => {
     if (!paired || !oauthRequestId) return;
     let cancelled = false;
@@ -483,7 +487,7 @@ function App() {
             Connected.
           </h1>
           <p>
-            {oauthRequestId
+            {oauthRequestId || vaultRequestId
               ? "Pair this browser to review the agent’s access request. Pairing does not approve access."
               : "Pair this browser with your local MACE service to get started."}
           </p>
@@ -532,6 +536,9 @@ function App() {
         </div>
       </main>
     );
+
+  if (vaultRequestId && !oauthRequestId)
+    return <VaultApproval requestId={vaultRequestId} />;
 
   if (oauthRequestId)
     return (

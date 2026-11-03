@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import {
-  base64,
+  sendVaultDecision,
+  type AccessRequest,
+  type Requests,
+} from "./vault-access";
+import {
   changePassphrase,
   createVault,
   MAX_FILE,
@@ -21,33 +25,6 @@ type Snapshot = {
   revision: string | null;
   damaged?: boolean;
 };
-type AccessRequest = {
-  id: string;
-  client_id: string;
-  client_label: string;
-  purpose: string;
-  mode: "fields" | "document";
-  fields: string[];
-};
-type Requests = {
-  epoch: number;
-  items: AccessRequest[];
-  limits?: { max_document_bytes: number; max_upload_bytes: number };
-};
-type FailureCode =
-  | "FILE_TOO_LARGE"
-  | "DECRYPTION_FAILED"
-  | "DOCUMENT_UNAVAILABLE"
-  | "FIELDS_UNAVAILABLE"
-  | "DELIVERY_FAILED";
-class DeliveryError extends Error {
-  constructor(
-    public code: FailureCode,
-    message: string,
-  ) {
-    super(message);
-  }
-}
 const IDLE_MS = 5 * 60 * 1000;
 
 function download(bytes: BlobPart, filename: string) {
@@ -331,71 +308,18 @@ export function Vault() {
   ) {
     activeDelivery.current = request.id;
     try {
-      let payload: Record<string, unknown> | undefined;
-      if (allow) {
-        const value = session.current;
-        const entry = value?.entries.find((e) => e.id === selected[request.id]);
-        if (!value || !entry)
-          throw new DeliveryError(
-            "DOCUMENT_UNAVAILABLE",
-            "Choose an available document to share.",
-          );
-        if (request.mode === "fields") {
-          if (request.fields.some((f) => !Object.hasOwn(entry.fields, f)))
-            throw new DeliveryError(
-              "FIELDS_UNAVAILABLE",
-              "This document does not contain every requested field. The agent will be notified.",
-            );
-          payload = {
-            fields: Object.fromEntries(
-              request.fields.map((f) => [f, entry.fields[f]]),
-            ),
-          };
-        } else {
-          if (entry.size > maxAgentFile)
-            throw new DeliveryError(
-              "FILE_TOO_LARGE",
-              `Agent file sharing supports documents up to ${maxAgentFile / 1024 / 1024} MiB. The agent will be notified.`,
-            );
-          let bytes: Uint8Array<ArrayBuffer>;
-          try {
-            bytes = await readDocument(value, entry.id);
-          } catch {
-            throw new DeliveryError(
-              "DECRYPTION_FAILED",
-              "Document authentication failed. The encrypted file may be damaged. The agent will be notified.",
-            );
-          }
-          try {
-            if (bytes.length > maxAgentFile)
-              throw new DeliveryError(
-                "FILE_TOO_LARGE",
-                "Document exceeds the agent retrieval limit. The agent will be notified.",
-              );
-            payload = { filename: entry.filename, data_base64: base64(bytes) };
-          } finally {
-            bytes.fill(0);
-          }
-        }
-      }
-      check();
-      await api("/vault/requests/" + request.id, "POST", {
+      await sendVaultDecision({
+        request,
         allow,
+        session: session.current,
+        entry: session.current?.entries.find(
+          (e) => e.id === selected[request.id],
+        ),
         epoch: requests.epoch,
-        ...(payload ? { payload } : {}),
+        maxFile: maxAgentFile,
+        check,
       });
-      check();
     } catch (failure) {
-      check();
-      // Send only an allowlisted code; local exception text may contain secrets.
-      const code =
-        failure instanceof DeliveryError ? failure.code : "DELIVERY_FAILED";
-      await api("/vault/requests/" + request.id, "POST", {
-        allow: false,
-        epoch: requests.epoch,
-        error_code: code,
-      }).catch(() => {});
-      check();
       setRequests((current) => ({
         ...current,
         items: current.items.filter((item) => item.id !== request.id),

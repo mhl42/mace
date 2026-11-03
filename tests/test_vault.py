@@ -260,9 +260,80 @@ def test_mcp_vault_tools_use_authenticated_identity(client):
     result = call("request_vault_access", {"purpose": "Check expiry", "fields": ["expiry"]})
     assert not result.get("isError"), result
     request_id = result["structuredContent"]["request_id"]
+    assert result["structuredContent"]["approval_url"] == f"http://127.0.0.1:7820/?vault_request={request_id}"
     assert (
         call("collect_vault_response", {"request_id": request_id})["structuredContent"]["status"] == "pending"
     )
+
+
+def test_approval_details_require_owner_pairing_and_never_expose_payload(client):
+    principal, token = agent(client)
+    vault = client.app.state.service.vault
+    request = vault.request(principal, "Check name", fields=["name"])
+    request_id = request["request_id"]
+    info = client.get(f"/api/vault/requests/{request_id}")
+    assert info.status_code == 200
+    assert info.json()["client_label"] == "Agent"
+    assert info.json()["status"] == "pending"
+    assert 0 <= info.json()["expires_in"] <= 300
+    assert "no-store" in info.headers["cache-control"]
+    # Merely opening the URL and reading details do not approve or consume access.
+    assert vault.collect(principal, request_id) == {"status": "pending"}
+    payload = {"fields": {"name": "CONFIDENTIAL-APPROVED-NAME"}}
+    vault.decide(request_id, True, epoch=vault.epoch, payload=payload)
+    approved = client.get(f"/api/vault/requests/{request_id}")
+    assert approved.json()["status"] == "approved"
+    assert "CONFIDENTIAL-APPROVED-NAME" not in approved.text
+    assert "payload" not in approved.json() and "payload_size" not in approved.json()
+    assert vault.collect(principal, request_id)["payload"] == payload
+    assert client.get(f"/api/vault/requests/{request_id}").status_code == 404
+    client.cookies.clear()
+    assert (
+        client.get(
+            f"/api/vault/requests/{request_id}", headers={"Authorization": "Bearer " + token["token"]}
+        ).status_code
+        == 401
+    )
+
+
+def test_expired_and_revoked_approval_links_fail_closed(client, monkeypatch):
+    principal, token = agent(client)
+    vault = client.app.state.service.vault
+    clock = [1000.0]
+    monkeypatch.setattr("mace.vault.time.monotonic", lambda: clock[0])
+    request_id = vault.request(principal, "Check name", fields=["name"])["request_id"]
+    clock[0] += 301
+    expired = client.get(f"/api/vault/requests/{request_id}").json()
+    assert expired["status"] == "failed"
+    assert expired["error"]["code"] == "REQUEST_EXPIRED"
+    assert (
+        client.post(
+            f"/api/vault/requests/{request_id}",
+            json={"allow": True, "epoch": vault.epoch, "payload": {"fields": {"name": "Jane"}}},
+        ).status_code
+        == 404
+    )
+    client.delete("/api/clients/" + token["id"])
+    assert client.get(f"/api/vault/requests/{request_id}").status_code == 404
+
+
+def test_scoped_approval_lock_preserves_other_approvals_and_epoch(client):
+    principal, _ = agent(client)
+    vault = client.app.state.service.vault
+    active = vault.request(principal, "Name", fields=["name"])["request_id"]
+    other = vault.request(principal, "Name", fields=["name"])["request_id"]
+    payload = {"fields": {"name": "Jane"}}
+    for request_id in (active, other):
+        vault.decide(request_id, True, epoch=vault.epoch, payload=payload)
+    epoch = vault.epoch
+    response = client.post("/api/vault/lock", json={"request_id": active, "request_only": True})
+    assert response.status_code == 200
+    assert vault.epoch == epoch
+    with pytest.raises(MaceError) as locked:
+        vault.collect(principal, active)
+    assert locked.value.code == "VAULT_LOCKED"
+    assert vault.collect(principal, other)["payload"] == payload
+    assert client.post("/api/vault/lock", json={"request_only": True}).status_code == 400
 
 
 def test_large_document_delivery_and_oversize_failure(client):

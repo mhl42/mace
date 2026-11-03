@@ -6,7 +6,8 @@ MACE accepts OAuth and manually configured bearer tokens at the same time. Choos
 
 Confidential documents use a separate encrypted vault. Connected agents can call
 `request_vault_access` and `collect_vault_response`, but every disclosure requires
-approval in **Vault**. Neither read nor write access automatically exposes vault
+approval in the browser. The returned `approval_url` opens a focused page for
+pairing, local vault unlocking, and explicit consent. Neither read nor write access automatically exposes vault
 content. See the [vault guide](vault.md) for field and document requests, expiry,
 and security boundaries.
 
