@@ -39,10 +39,20 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   expect(Buffer.from(recovery, "base64").length).toBe(32);
   await page.getByRole("button", { name: "I saved the recovery key" }).click();
   await page.getByLabel("Document file", { exact: true }).setInputFiles({
+    name: "oversized.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.alloc(20 * 1024 * 1024 + 1),
+  });
+  await expect(page.getByRole("alert")).toContainText("20 MiB storage limit");
+  await expect(
+    page.getByRole("button", { name: "Encrypt and save document" }),
+  ).toBeDisabled();
+  await page.getByLabel("Document file", { exact: true }).setInputFiles({
     name: "private-passport.txt",
     mimeType: "text/plain",
     buffer: Buffer.from(document),
   });
+  await expect(page.getByText(/This file exceeds/)).toHaveCount(0);
   await page
     .getByLabel("Document title", { exact: true })
     .fill("Private passport");
@@ -153,15 +163,17 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   await expect(
     page.getByText("Field unavailable", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Deny request" }).click();
-  await expect(page.getByRole("status")).toContainText("Request denied");
-  expect(
-    (
-      await call("collect_vault_response", {
-        request_id: unusual.structuredContent.request_id,
-      })
-    ).structuredContent.status,
-  ).toBe("denied");
+  await page
+    .getByRole("button", { name: "Share requested fields once" })
+    .click();
+  await expect(page.getByRole("alert")).toContainText(
+    "does not contain every requested field",
+  );
+  const missingFields = await call("collect_vault_response", {
+    request_id: unusual.structuredContent.request_id,
+  });
+  expect(missingFields.isError).toBe(true);
+  expect(missingFields.structuredContent.error.code).toBe("FIELDS_UNAVAILABLE");
   const requested = await call("request_vault_access", {
     purpose: "Fill visa application",
     fields: ["number"],
@@ -222,7 +234,104 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
     ).toString(),
   ).toBe(document);
 
+  // Multi-megabyte uploads and complete agent retrieval cross both old size caps.
+  await page.getByLabel("Document file", { exact: true }).setInputFiles({
+    name: "large-scan.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.alloc(2 * 1024 * 1024, 42),
+  });
+  await page.getByLabel("Document title", { exact: true }).fill("Large scan");
+  await page.getByRole("button", { name: "Encrypt and save document" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Large scan", exact: true }),
+  ).toBeVisible();
+  const largeRequest = await call("request_vault_access", {
+    purpose: "Attach large scan",
+    mode: "document",
+  });
+  expect(largeRequest.structuredContent.limits.max_document_bytes).toBe(
+    20 * 1024 * 1024,
+  );
+  await expect(page.getByLabel("Document to share")).toBeVisible();
+  await page
+    .getByLabel("Document to share")
+    .selectOption({ label: "Large scan" });
+  await page
+    .getByRole("button", { name: "Share entire document once" })
+    .click();
+  await expect(page.getByRole("status")).toContainText("Shared once");
+  const largeResult = await call("collect_vault_response", {
+    request_id: largeRequest.structuredContent.request_id,
+  });
+  expect(largeResult.isError).not.toBe(true);
+  const largeBytes = Buffer.from(
+    largeResult.structuredContent.payload.data_base64,
+    "base64",
+  );
+  expect(largeBytes.equals(Buffer.alloc(2 * 1024 * 1024, 42))).toBe(true);
+  const largeEntry = page.locator(".vault-entry").filter({
+    has: page.getByRole("heading", { name: "Large scan", exact: true }),
+  });
+  await largeEntry
+    .getByRole("button", { name: "Delete document", exact: true })
+    .click();
+  await largeEntry
+    .getByRole("button", { name: "Confirm deletion", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Large scan", exact: true }),
+  ).toHaveCount(0);
+
+  // Decryption failures in the browser become explicit MCP tool errors.
+  const damagedForRead = structuredClone(snapshot.envelope);
+  const damagedId = Object.keys(damagedForRead.documents)[0];
+  const ciphertext = damagedForRead.documents[damagedId].data;
+  damagedForRead.documents[damagedId].data =
+    (ciphertext[0] === "A" ? "B" : "A") + ciphertext.slice(1);
+  await page.getByRole("button", { name: "Lock vault", exact: true }).click();
+  await page.route("**/api/vault", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), envelope: damagedForRead },
+    });
+  });
+  await page.getByLabel("Recovery key", { exact: true }).fill(recovery);
+  await page.getByRole("button", { name: "Unlock vault", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Private passport", exact: true }),
+  ).toBeVisible();
+  await page.unroute("**/api/vault");
+  const damagedRequest = await call("request_vault_access", {
+    purpose: "Read damaged scan",
+    mode: "document",
+  });
+  await expect(page.getByLabel("Document to share")).toBeVisible();
+  await page
+    .getByLabel("Document to share")
+    .selectOption({ label: "Private passport" });
+  await page
+    .getByRole("button", { name: "Share entire document once" })
+    .click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Document authentication failed",
+  );
+  const damagedResult = await call("collect_vault_response", {
+    request_id: damagedRequest.structuredContent.request_id,
+  });
+  expect(damagedResult.isError).toBe(true);
+  expect(damagedResult.structuredContent.error.code).toBe("DECRYPTION_FAILED");
+  await page.getByRole("button", { name: "Lock vault", exact: true }).click();
+  await page.getByLabel("Recovery key", { exact: true }).fill(recovery);
+  await page.getByRole("button", { name: "Unlock vault", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Private passport", exact: true }),
+  ).toBeVisible();
+
   // Changes to authenticated ciphertext must fail before replacing the current vault.
+  const beforeDamagedRestore = await (
+    await page.request.get("/api/vault")
+  ).json();
   await page.getByText("Encrypted backup and restore", { exact: true }).click();
   const damaged = structuredClone(snapshot.envelope);
   const docId = Object.keys(damaged.documents)[0];
@@ -246,7 +355,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
     "Document authentication failed",
   );
   expect((await (await page.request.get("/api/vault")).json()).revision).toBe(
-    snapshot.revision,
+    beforeDamagedRestore.revision,
   );
   await page
     .getByRole("button", { name: "Delete document", exact: true })

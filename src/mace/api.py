@@ -24,7 +24,7 @@ from .provider import OpenAIProvider
 from .service import Service
 from .store import Store
 from .util import safe_path
-from .vault import MAX_VAULT, Decision, VaultWrite
+from .vault import MAX_DISCLOSURE, MAX_VAULT, Decision, Lock, VaultWrite
 
 
 class StrictModel(BaseModel):
@@ -169,7 +169,7 @@ class Boundary:
                     elif path == "/api/vault":
                         limit = MAX_VAULT + 1024
                     elif path.startswith("/api/vault/"):
-                        limit = 2 * 1024 * 1024
+                        limit = MAX_DISCLOSURE + 65536
                     else:
                         limit = MAX_ARCHIVE + 1024 * 1024
                     if received > limit:
@@ -333,8 +333,8 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
         return vault.write(data.envelope, data.expected_revision)
 
     @app.post("/api/vault/lock")
-    def vault_lock():
-        return vault.clear_disclosures()
+    def vault_lock(data: Lock | None = None):
+        return vault.clear_disclosures(request_id=data.request_id if data else None)
 
     @app.get("/api/vault/requests")
     def vault_requests():

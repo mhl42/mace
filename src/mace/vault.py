@@ -10,7 +10,7 @@ import re
 import secrets
 import threading
 import time
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -19,9 +19,34 @@ from .errors import MaceError
 from .util import atomic_write, digest, dumps, safe_path
 
 MAX_VAULT = 64 * 1024 * 1024
-MAX_DISCLOSURE = 1024 * 1024
+MAX_DOCUMENT = 20 * 1024 * 1024
+MAX_FIELDS = 1024 * 1024
+# Base64 expansion plus filename/JSON overhead, independent of plaintext size.
+MAX_DISCLOSURE = 4 * ((MAX_DOCUMENT + 2) // 3) + 16 * 1024
+MAX_PENDING_BYTES = 64 * 1024 * 1024
 REQUEST_SECONDS = 300
 RESPONSE_SECONDS = 60
+FAILURES = {
+    "FILE_TOO_LARGE": "Document exceeds the 20 MiB agent retrieval limit. Request selected fields instead.",
+    "DECRYPTION_FAILED": "The browser could not decrypt the selected document. Ask the owner to check or restore it.",
+    "DOCUMENT_UNAVAILABLE": "The selected document is no longer available. Request access again.",
+    "FIELDS_UNAVAILABLE": "The selected document does not contain every requested field. Revise the requested fields.",
+    "DELIVERY_FAILED": "The browser could not deliver the approved information. Request access again.",
+    "REQUEST_EXPIRED": "The owner did not complete approval within five minutes. Request access again.",
+    "RESPONSE_EXPIRED": "The approved information was not collected within 60 seconds. Request access again.",
+    "VAULT_LOCKED": "The vault locked before delivery completed. Ask the owner to unlock it and request access again.",
+    "VAULT_CHANGED": "The vault changed before delivery completed. Request access again.",
+    "CAPACITY_EXCEEDED": "Too much approved information is awaiting collection. Collect other responses and request access again.",
+    "LIMIT_EXCEEDED": "Selected fields exceed the 1 MiB response limit. Request fewer fields.",
+    "VALIDATION_ERROR": "The browser supplied an invalid disclosure. Request access again.",
+}
+BrowserFailure = Literal[
+    "FILE_TOO_LARGE", "DECRYPTION_FAILED", "DOCUMENT_UNAVAILABLE", "FIELDS_UNAVAILABLE", "DELIVERY_FAILED"
+]
+
+
+def limits():
+    return {"max_document_bytes": MAX_DOCUMENT, "max_upload_bytes": MAX_DOCUMENT}
 
 
 class Strict(BaseModel):
@@ -55,6 +80,11 @@ class Decision(Strict):
     epoch: int
     # Selected fields or base64 document, never persisted or logged.
     payload: dict | None = None
+    error_code: BrowserFailure | None = None
+
+
+class Lock(Strict):
+    request_id: str | None = Field(default=None, max_length=48)
 
 
 def decode(value):
@@ -114,7 +144,7 @@ class Vault:
                 raise MaceError("CONFLICT", "Vault changed. Lock and unlock again before saving.", 409)
             atomic_write(safe_path(self.store.root, "vault/encrypted.json"), data)
             # Mutations invalidate previously approved, uncollected disclosures.
-            self.clear_disclosures()
+            self.clear_disclosures(cause="VAULT_CHANGED")
             return {"revision": digest(data)}
 
     def _client(self, principal):
@@ -133,8 +163,24 @@ class Vault:
             with self.store.sql() as db:
                 active = {r[0] for r in db.execute("SELECT id FROM clients WHERE revoked=0")}
             for key, entry in list(self.requests.items()):
-                if entry["deadline"] <= deadline or entry["client_id"] not in active:
+                if entry["client_id"] not in active:
                     del self.requests[key]
+                elif entry["deadline"] <= deadline:
+                    if entry["status"] in ("pending", "approved"):
+                        self._fail(
+                            entry, "REQUEST_EXPIRED" if entry["status"] == "pending" else "RESPONSE_EXPIRED"
+                        )
+                    else:
+                        del self.requests[key]
+
+    def _fail(self, entry, code):
+        entry.pop("payload", None)
+        entry.pop("payload_size", None)
+        entry.update(status="failed", error_code=code, deadline=time.monotonic() + RESPONSE_SECONDS)
+
+    def _reject(self, entry, code, status=400):
+        self._fail(entry, code)
+        raise MaceError(code, FAILURES[code], status)
 
     def request(self, principal, purpose, mode="fields", fields=None):
         label = self._client(principal)
@@ -170,13 +216,19 @@ class Vault:
                 "status": "pending",
                 "deadline": time.monotonic() + REQUEST_SECONDS,
             }
-            return {"request_id": request_id, "status": "pending", "expires_in": REQUEST_SECONDS}
+            return {
+                "request_id": request_id,
+                "status": "pending",
+                "expires_in": REQUEST_SECONDS,
+                "limits": limits(),
+            }
 
     def pending(self):
         with self.lock:
             self.prune()
             return {
                 "epoch": self.epoch,
+                "limits": limits(),
                 "items": [
                     {k: v for k, v in r.items() if k not in ("deadline", "payload")}
                     for r in self.requests.values()
@@ -184,30 +236,51 @@ class Vault:
                 ],
             }
 
-    def decide(self, request_id, allow, epoch, payload=None):
+    def decide(self, request_id, allow, epoch, payload=None, error_code=None):
         with self.lock:
             self.prune()
-            if epoch != self.epoch:
-                raise MaceError("CONFLICT", "Vault locked or changed. Review the request again.", 409)
             entry = self.requests.get(request_id)
             if not entry or entry["status"] != "pending":
                 raise MaceError("NOT_FOUND", "Vault request expired or already decided.", 404)
+            if epoch != self.epoch:
+                self._reject(entry, "VAULT_CHANGED", 409)
+            if error_code:
+                if allow or payload is not None or error_code not in get_args(BrowserFailure):
+                    self._reject(entry, "VALIDATION_ERROR")
+                self._fail(entry, error_code)
+                return {"status": "failed", "error": {"code": error_code, "message": FAILURES[error_code]}}
             if allow:
-                if not isinstance(payload, dict) or len(dumps(payload).encode()) > MAX_DISCLOSURE:
-                    raise MaceError("LIMIT_EXCEEDED", "Agent disclosures are limited to 1 MiB.", 413)
+                if not isinstance(payload, dict):
+                    self._reject(entry, "VALIDATION_ERROR")
+                payload_size = len(dumps(payload).encode())
                 if entry["mode"] == "fields":
+                    if payload_size > MAX_FIELDS:
+                        self._reject(entry, "LIMIT_EXCEEDED", 413)
                     valid = set(payload) == {"fields"} and isinstance(payload.get("fields"), dict)
                     valid = valid and set(payload["fields"]) == set(entry["fields"])
                     valid = valid and all(isinstance(v, str) for v in payload["fields"].values())
                 else:
+                    if payload_size > MAX_DISCLOSURE:
+                        self._reject(entry, "FILE_TOO_LARGE", 413)
                     valid = set(payload) == {"filename", "data_base64"} and all(
                         isinstance(v, str) for v in payload.values()
                     )
                     if valid:
-                        decode(payload["data_base64"])
+                        try:
+                            size = len(decode(payload["data_base64"]))
+                        except MaceError:
+                            self._reject(entry, "VALIDATION_ERROR")
+                        if size > MAX_DOCUMENT:
+                            self._reject(entry, "FILE_TOO_LARGE", 413)
                 if not valid:
-                    raise MaceError("VALIDATION_ERROR", "Disclosure does not match requested access.")
+                    self._reject(entry, "VALIDATION_ERROR")
+                if (
+                    sum(r.get("payload_size", 0) for r in self.requests.values()) + payload_size
+                    > MAX_PENDING_BYTES
+                ):
+                    self._reject(entry, "CAPACITY_EXCEEDED", 429)
                 entry["payload"] = payload
+                entry["payload_size"] = payload_size
             entry["status"] = "approved" if allow else "denied"
             entry["deadline"] = min(entry["deadline"], time.monotonic() + RESPONSE_SECONDS)
             return {"status": entry["status"]}
@@ -221,15 +294,18 @@ class Vault:
                 raise MaceError("NOT_FOUND", "Vault request unavailable or expired.", 404)
             result = {"status": entry["status"]}
             if entry["status"] != "pending":
+                del self.requests[request_id]
+                if entry["status"] == "failed":
+                    code = entry["error_code"]
+                    raise MaceError(code, FAILURES[code], request_id=request_id, limits=limits())
                 if entry["status"] == "approved":
                     result["payload"] = entry["payload"]
-                del self.requests[request_id]
             return result
 
-    def clear_disclosures(self):
+    def clear_disclosures(self, request_id=None, cause="VAULT_LOCKED"):
         with self.lock:
             self.epoch += 1
             for key, entry in list(self.requests.items()):
-                if entry["status"] != "pending":
-                    del self.requests[key]
+                if entry["status"] == "approved" or (key == request_id and entry["status"] == "pending"):
+                    self._fail(entry, cause)
         return {"ok": True}

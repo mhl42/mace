@@ -8,7 +8,7 @@ import pytest
 
 from mace.auth import OWNER
 from mace.errors import MaceError
-from mace.vault import MAX_DISCLOSURE, Vault
+from mace.vault import MAX_FIELDS, Vault
 
 
 def encoded(n):
@@ -118,6 +118,12 @@ def test_agent_disclosure_bound_to_requester_once_and_not_persisted(client):
         ).status_code
         == 400
     )
+    with pytest.raises(MaceError) as rejected:
+        service.call("collect_vault_response", principal, request_id=request_id)
+    assert rejected.value.code == "VALIDATION_ERROR"
+    request_id = service.call("request_vault_access", principal, purpose="Fill visa form", fields=["number"])[
+        "request_id"
+    ]
     assert (
         client.post(
             f"/api/vault/requests/{request_id}",
@@ -157,21 +163,33 @@ def test_lock_expiry_revocation_denial_and_approval_races(client, monkeypatch):
     request_id = request()
     epoch = vault.epoch
     client.post("/api/vault/lock")
-    with pytest.raises(MaceError, match="locked"):
+    with pytest.raises(MaceError) as stale:
         vault.decide(request_id, True, epoch=epoch, payload={"fields": {"name": "Jane"}})
+    assert stale.value.code == "VAULT_CHANGED"
+    with pytest.raises(MaceError) as changed:
+        vault.collect(principal, request_id)
+    assert changed.value.code == "VAULT_CHANGED"
+    request_id = request()
     approve(request_id)
     client.post("/api/vault/lock")
-    with pytest.raises(MaceError):
+    with pytest.raises(MaceError) as locked:
         vault.collect(principal, request_id)
+    assert locked.value.code == "VAULT_LOCKED"
     request_id = request()
     approve(request_id)
     clock[0] += 61
     vault.prune()
-    assert not vault.requests
+    assert "payload" not in vault.requests[request_id]
+    with pytest.raises(MaceError) as expired:
+        vault.collect(principal, request_id)
+    assert expired.value.code == "RESPONSE_EXPIRED"
     request_id = request()
     clock[0] += 301
     with pytest.raises(MaceError):
         approve(request_id)
+    with pytest.raises(MaceError) as expired:
+        vault.collect(principal, request_id)
+    assert expired.value.code == "REQUEST_EXPIRED"
     request_id = request()
     vault.decide(request_id, False, epoch=vault.epoch)
     assert vault.collect(principal, request_id) == {"status": "denied"}
@@ -210,7 +228,7 @@ def test_request_and_payload_bounds(client):
             vault.request(principal, "Read", **kwargs)
     request_id = vault.request(principal, "Read", fields=["name"])["request_id"]
     with pytest.raises(MaceError, match="1 MiB"):
-        vault.decide(request_id, True, epoch=0, payload={"fields": {"name": "x" * MAX_DISCLOSURE}})
+        vault.decide(request_id, True, epoch=0, payload={"fields": {"name": "x" * MAX_FIELDS}})
     vault.request(principal, "Read", fields=["name"])
     vault.request(principal, "Read", fields=["name"])
     with pytest.raises(MaceError, match="outstanding"):
@@ -245,3 +263,139 @@ def test_mcp_vault_tools_use_authenticated_identity(client):
     assert (
         call("collect_vault_response", {"request_id": request_id})["structuredContent"]["status"] == "pending"
     )
+
+
+def test_large_document_delivery_and_oversize_failure(client):
+    principal, _ = agent(client)
+    vault = client.app.state.service.vault
+    request_id = vault.request(principal, "Attach scan", mode="document")["request_id"]
+    payload = {"filename": "scan.pdf", "data_base64": encoded(20 * 1024 * 1024)}
+    vault.decide(request_id, True, epoch=vault.epoch, payload=payload)
+    assert vault.collect(principal, request_id)["payload"] == payload
+    request_id = vault.request(principal, "Attach scan", mode="document")["request_id"]
+    with pytest.raises(MaceError) as failure:
+        vault.decide(
+            request_id,
+            True,
+            epoch=vault.epoch,
+            payload={
+                "filename": "scan.pdf",
+                "data_base64": encoded(20 * 1024 * 1024 + 1),
+            },
+        )
+    assert failure.value.code == "FILE_TOO_LARGE"
+    with pytest.raises(MaceError) as collected:
+        vault.collect(principal, request_id)
+    assert collected.value.code == "FILE_TOO_LARGE"
+
+
+@pytest.mark.parametrize(
+    "error_code",
+    ["FILE_TOO_LARGE", "DECRYPTION_FAILED", "DOCUMENT_UNAVAILABLE", "FIELDS_UNAVAILABLE", "DELIVERY_FAILED"],
+)
+def test_browser_delivery_failure_reaches_mcp_agent(client, error_code):
+    principal, token = agent(client)
+    vault = client.app.state.service.vault
+    request_id = vault.request(principal, "Attach scan", mode="document")["request_id"]
+    reported = client.post(
+        f"/api/vault/requests/{request_id}",
+        json={
+            "allow": False,
+            "epoch": vault.epoch,
+            "error_code": error_code,
+        },
+    )
+    assert reported.status_code == 200, reported.text
+    response = client.post(
+        "/mcp",
+        headers={
+            "Authorization": "Bearer " + token["token"],
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-11-25",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "collect_vault_response", "arguments": {"request_id": request_id}},
+        },
+    )
+    result = response.json()["result"]
+    assert result["isError"]
+    assert result["structuredContent"]["error"]["code"] == error_code
+    assert result["structuredContent"]["error"]["message"]
+    if error_code == "FILE_TOO_LARGE":
+        assert "20 MiB" in result["structuredContent"]["error"]["message"]
+
+
+def test_lock_during_browser_delivery_reports_failure_only_for_that_request(client):
+    principal, _ = agent(client)
+    vault = client.app.state.service.vault
+    active = vault.request(principal, "Attach scan", mode="document")["request_id"]
+    waiting = vault.request(principal, "Check name", fields=["name"])["request_id"]
+    assert client.post("/api/vault/lock", json={"request_id": active}).status_code == 200
+    with pytest.raises(MaceError) as locked:
+        vault.collect(principal, active)
+    assert locked.value.code == "VAULT_LOCKED"
+    assert vault.collect(principal, waiting) == {"status": "pending"}
+
+
+def test_large_document_crosses_browser_api_and_mcp_boundaries(client):
+    principal, token = agent(client)
+    vault = client.app.state.service.vault
+    request = vault.request(principal, "Attach scan", mode="document")
+    assert request["limits"]["max_document_bytes"] == 20 * 1024 * 1024
+    payload = {"filename": "scan.pdf", "data_base64": encoded(2 * 1024 * 1024)}
+    response = client.post(
+        f"/api/vault/requests/{request['request_id']}",
+        json={
+            "allow": True,
+            "epoch": vault.epoch,
+            "payload": payload,
+        },
+    )
+    assert response.status_code == 200, response.text[:200]
+    result = client.post(
+        "/mcp",
+        headers={
+            "Authorization": "Bearer " + token["token"],
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-11-25",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "collect_vault_response",
+                "arguments": {"request_id": request["request_id"]},
+            },
+        },
+    ).json()["result"]
+    assert not result.get("isError")
+    assert result["structuredContent"]["payload"] == payload
+
+
+def test_approved_memory_budget_is_released_and_failures_expire(client, monkeypatch):
+    principal, _ = agent(client)
+    vault = client.app.state.service.vault
+    monkeypatch.setattr("mace.vault.MAX_PENDING_BYTES", 100)
+    clock = [1000.0]
+    monkeypatch.setattr("mace.vault.time.monotonic", lambda: clock[0])
+    payload = {"filename": "scan.pdf", "data_base64": encoded(32)}
+    first = vault.request(principal, "Attach", mode="document")["request_id"]
+    vault.decide(first, True, epoch=vault.epoch, payload=payload)
+    second = vault.request(principal, "Attach", mode="document")["request_id"]
+    with pytest.raises(MaceError) as busy:
+        vault.decide(second, True, epoch=vault.epoch, payload=payload)
+    assert busy.value.code == "CAPACITY_EXCEEDED"
+    assert "payload" not in vault.requests[second]
+    vault.collect(principal, first)
+    third = vault.request(principal, "Attach", mode="document")["request_id"]
+    vault.decide(third, True, epoch=vault.epoch, payload=payload)
+    clock[0] += 61
+    vault.prune()
+    assert second not in vault.requests and "payload" not in vault.requests[third]
+    clock[0] += 61
+    vault.prune()
+    assert not vault.requests

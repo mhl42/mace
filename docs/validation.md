@@ -44,6 +44,14 @@ backup rejection, restore after deletion or malformed storage, passphrase change
 navigation and inactivity locking, and mobile layout. These checks are not an
 independent cryptographic audit; see the [vault security boundaries](vault.md).
 
+Follow-up retrieval checks cover the 20 MiB decoded-file boundary, delivery through
+both the browser HTTP API and MCP beyond the old size caps, early upload warnings,
+and browser-originated missing-field and decryption errors reaching the requesting
+agent as MCP tool errors. The vault suite also checks precise lock/expiry errors,
+error-result cleanup, and a bounded aggregate budget for uncollected responses.
+The original failure left agent requests pending after a browser delivery error;
+failed deliveries now end the request with a specific error code.
+
 ## Extraction matrix
 
 Fixtures are generated deterministically in `tests/test_ingestion.py` so their contents can be reviewed in source. Tests run the actual bounded subprocess converter, not mocked extraction.

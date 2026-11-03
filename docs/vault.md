@@ -12,6 +12,12 @@ in the unlocked browser. Downloads produce ordinary, decrypted files; protect
 those files separately. Uploaded files are downloaded, never rendered as active
 content under the MACE origin.
 
+Documents can be stored and shared with agents up to **20 MiB per file**. Choosing
+a file above the storage limit shows a warning immediately and disables upload.
+If the server advertises a smaller agent retrieval limit, files above that limit
+also show a warning before upload, explaining that only selected fields can be
+shared. The browser uses the server's advertised limits for these checks.
+
 The vault locks after five minutes without keyboard/pointer activity, when its tab
 becomes hidden, on reload, and when leaving the Vault screen. Locking drops browser
 references to keys and decrypted metadata, cancels key derivation, and asks the
@@ -49,8 +55,23 @@ entered names exactly. Missing fields cannot be approved.
 Requests expire after five minutes. An approved result expires after at most 60
 seconds (or the original request deadline, whichever is sooner), and can be
 retrieved once by its requesting connection. Pending polls return `pending`;
-approval returns `approved` with a payload; denial returns `denied`. Collected or
-expired requests return `NOT_FOUND`. A lost collection response cannot be replayed;
+approval returns `approved` with a payload; denial returns `denied`. Delivery
+failures return an MCP tool error (`isError: true`) with a specific code and message
+in `structuredContent.error`, as well as the current file limits. Codes include
+`FILE_TOO_LARGE`, `DECRYPTION_FAILED`, `FIELDS_UNAVAILABLE`, `DOCUMENT_UNAVAILABLE`,
+`DELIVERY_FAILED`, `VAULT_LOCKED`, `VAULT_CHANGED`, `CAPACITY_EXCEEDED`,
+`REQUEST_EXPIRED`, and `RESPONSE_EXPIRED`. A failed request is terminal: correct
+the problem and request access again rather than continuing to poll it.
+
+The browser reports delivery failures using fixed error codes, without sending
+local exception text, filenames, or document contents. Server validation failures
+also end the request with an error visible to its requesting agent. Locking during
+an active browser delivery cancels that delivery. If the connection fails so that
+the browser cannot report an error, server-side expiry still ends the request.
+Expired plaintext is removed immediately on use or by the cleanup task; the small
+error result remains available for up to another 60 seconds. Revoked connections
+lose access immediately. Already collected or forgotten requests return
+`NOT_FOUND`. A lost collection response cannot be replayed;
 request access again. Locking, vault mutations, revocation, and process restart
 invalidate uncollected approvals. There is no standing or unattended access: the
 owner must open the vault and approve each disclosure. Denial is available while
@@ -58,11 +79,14 @@ locked. Browser inactivity does not cancel pending, undecided requests.
 
 Only approved plaintext is sent from the browser through the local MACE process
 to the agent. The server holds it in memory, without storing it in SQLite, wiki
-files, jobs, or audit logs. A five-second cleanup task removes expired or revoked
-entries; expiry and revocation are also checked on use. Limits are three outstanding
-requests per connection and 32 overall. Responses are capped at 1 MiB of JSON;
-the browser allows whole-file disclosures up to 750 KiB to leave room for base64
-and metadata. Larger documents can still be stored and downloaded by the owner.
+files, jobs, or audit logs. A five-second cleanup task removes expired plaintext
+and revoked entries; expiry and revocation are also checked on use. Limits are
+three outstanding requests per connection and 32 overall. Full-file responses
+support 20 MiB of decoded bytes, with a separate JSON/HTTP allowance for base64
+expansion and metadata (about 26.7 MiB). Field responses remain capped at 1 MiB
+of JSON. A 64 MiB aggregate budget bounds approved, uncollected responses; excess
+deliveries fail with `CAPACITY_EXCEEDED` until other responses are collected or
+expire. Individual MCP clients may impose additional response/context limits.
 
 Once disclosed, information may enter agent/provider context, logs, or saved
 conversations. Revocation cannot retract that information. A client with broad

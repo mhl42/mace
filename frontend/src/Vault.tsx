@@ -29,7 +29,25 @@ type AccessRequest = {
   mode: "fields" | "document";
   fields: string[];
 };
-type Requests = { epoch: number; items: AccessRequest[] };
+type Requests = {
+  epoch: number;
+  items: AccessRequest[];
+  limits?: { max_document_bytes: number; max_upload_bytes: number };
+};
+type FailureCode =
+  | "FILE_TOO_LARGE"
+  | "DECRYPTION_FAILED"
+  | "DOCUMENT_UNAVAILABLE"
+  | "FIELDS_UNAVAILABLE"
+  | "DELIVERY_FAILED";
+class DeliveryError extends Error {
+  constructor(
+    public code: FailureCode,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 const IDLE_MS = 5 * 60 * 1000;
 
 function download(bytes: BlobPart, filename: string) {
@@ -71,6 +89,19 @@ export function Vault() {
   const lastActivity = useRef(Date.now());
   const fileInput = useRef<HTMLInputElement>(null);
   const backupInput = useRef<HTMLInputElement>(null);
+  const activeDelivery = useRef<string | null>(null);
+  const maxAgentFile = requests.limits?.max_document_bytes ?? MAX_FILE;
+  const maxUpload = Math.min(
+    MAX_FILE,
+    requests.limits?.max_upload_bytes ?? MAX_FILE,
+  );
+  const uploadTooLarge = !!file && file.size > maxUpload;
+  const sharingTooLarge = !!file && file.size > maxAgentFile;
+  const fileWarning = uploadTooLarge
+    ? `This file exceeds the ${maxUpload / 1024 / 1024} MiB storage limit and cannot be added. Choose a smaller file.`
+    : sharingTooLarge
+      ? `This file can be stored, but exceeds the ${maxAgentFile / 1024 / 1024} MiB agent retrieval limit. Only selected fields can be shared with agents.`
+      : "";
 
   function lock() {
     lastActivity.current = Date.now();
@@ -97,7 +128,13 @@ export function Vault() {
     setBusy(false);
     if (fileInput.current) fileInput.current.value = "";
     if (backupInput.current) backupInput.current.value = "";
-    void api("/vault/lock", "POST").catch(() => {});
+    const requestId = activeDelivery.current;
+    activeDelivery.current = null;
+    void api(
+      "/vault/lock",
+      "POST",
+      requestId ? { request_id: requestId } : undefined,
+    ).catch(() => {});
   }
   useEffect(() => {
     let cancelled = false;
@@ -196,8 +233,10 @@ export function Vault() {
   async function upload(check: () => void) {
     const value = session.current;
     if (!value || !file) throw new Error("Choose a document.");
-    if (file.size > MAX_FILE)
-      throw new Error("Documents must be at most 20 MiB.");
+    if (file.size > maxUpload)
+      throw new Error(
+        `Documents must be at most ${maxUpload / 1024 / 1024} MiB.`,
+      );
     if (value.entries.length >= 200)
       throw new Error("A vault holds at most 200 documents.");
     const fields = Object.fromEntries(
@@ -290,43 +329,85 @@ export function Vault() {
     allow: boolean,
     check: () => void,
   ) {
-    let payload: Record<string, unknown> | undefined;
-    if (allow) {
-      const value = session.current;
-      const entry = value?.entries.find((e) => e.id === selected[request.id]);
-      if (!value || !entry)
-        throw new Error("Choose the document you want to share.");
-      if (request.mode === "fields") {
-        if (request.fields.some((f) => !Object.hasOwn(entry.fields, f)))
-          throw new Error(
-            "This document does not contain every requested field.",
+    activeDelivery.current = request.id;
+    try {
+      let payload: Record<string, unknown> | undefined;
+      if (allow) {
+        const value = session.current;
+        const entry = value?.entries.find((e) => e.id === selected[request.id]);
+        if (!value || !entry)
+          throw new DeliveryError(
+            "DOCUMENT_UNAVAILABLE",
+            "Choose an available document to share.",
           );
-        payload = {
-          fields: Object.fromEntries(
-            request.fields.map((f) => [f, entry.fields[f]]),
-          ),
-        };
-      } else {
-        if (entry.size > 750 * 1024)
-          throw new Error(
-            "Agent file sharing supports documents up to 750 KiB. Share selected fields for larger files.",
-          );
-        const bytes = await readDocument(value, entry.id);
-        try {
-          payload = { filename: entry.filename, data_base64: base64(bytes) };
-        } finally {
-          bytes.fill(0);
+        if (request.mode === "fields") {
+          if (request.fields.some((f) => !Object.hasOwn(entry.fields, f)))
+            throw new DeliveryError(
+              "FIELDS_UNAVAILABLE",
+              "This document does not contain every requested field. The agent will be notified.",
+            );
+          payload = {
+            fields: Object.fromEntries(
+              request.fields.map((f) => [f, entry.fields[f]]),
+            ),
+          };
+        } else {
+          if (entry.size > maxAgentFile)
+            throw new DeliveryError(
+              "FILE_TOO_LARGE",
+              `Agent file sharing supports documents up to ${maxAgentFile / 1024 / 1024} MiB. The agent will be notified.`,
+            );
+          let bytes: Uint8Array<ArrayBuffer>;
+          try {
+            bytes = await readDocument(value, entry.id);
+          } catch {
+            throw new DeliveryError(
+              "DECRYPTION_FAILED",
+              "Document authentication failed. The encrypted file may be damaged. The agent will be notified.",
+            );
+          }
+          try {
+            if (bytes.length > maxAgentFile)
+              throw new DeliveryError(
+                "FILE_TOO_LARGE",
+                "Document exceeds the agent retrieval limit. The agent will be notified.",
+              );
+            payload = { filename: entry.filename, data_base64: base64(bytes) };
+          } finally {
+            bytes.fill(0);
+          }
         }
       }
+      check();
+      await api("/vault/requests/" + request.id, "POST", {
+        allow,
+        epoch: requests.epoch,
+        ...(payload ? { payload } : {}),
+      });
+      check();
+    } catch (failure) {
+      check();
+      // Send only an allowlisted code; local exception text may contain secrets.
+      const code =
+        failure instanceof DeliveryError ? failure.code : "DELIVERY_FAILED";
+      await api("/vault/requests/" + request.id, "POST", {
+        allow: false,
+        epoch: requests.epoch,
+        error_code: code,
+      }).catch(() => {});
+      check();
+      setRequests((current) => ({
+        ...current,
+        items: current.items.filter((item) => item.id !== request.id),
+      }));
+      throw failure;
+    } finally {
+      if (activeDelivery.current === request.id) activeDelivery.current = null;
     }
-    check();
-    await api("/vault/requests/" + request.id, "POST", {
-      allow,
-      epoch: requests.epoch,
-      ...(payload ? { payload } : {}),
-    });
-    check();
-    setRequests(await api("/vault/requests"));
+    setRequests((current) => ({
+      ...current,
+      items: current.items.filter((item) => item.id !== request.id),
+    }));
     setNotice(
       allow
         ? "Shared once with the requesting agent. Uncollected access expires within 60 seconds."
@@ -486,9 +567,21 @@ export function Vault() {
                   ref={fileInput}
                   type="file"
                   required
+                  aria-describedby={
+                    fileWarning ? "vault-file-warning" : undefined
+                  }
                   onChange={(e) => setFile(e.target.files?.[0] || null)}
                 />
               </label>
+              {fileWarning && (
+                <p
+                  id="vault-file-warning"
+                  className="banner error"
+                  role="alert"
+                >
+                  {fileWarning}
+                </p>
+              )}
               <label>
                 Document title
                 <input
@@ -516,9 +609,11 @@ export function Vault() {
               </label>
               <p className="muted">
                 Optional fields let you share specific information with an
-                agent. Files up to 20 MiB; vault capacity 64 MiB encrypted.
+                agent. Files up to {maxUpload / 1024 / 1024} MiB; agent
+                retrieval up to {maxAgentFile / 1024 / 1024} MiB; vault capacity
+                64 MiB encrypted.
               </p>
-              <button className="primary" disabled={busy}>
+              <button className="primary" disabled={busy || uploadTooLarge}>
                 Encrypt and save document
               </button>
             </form>
@@ -786,7 +881,7 @@ export function Vault() {
               <p>Agent-stated purpose: {request.purpose}</p>
               <p>
                 {request.mode === "document"
-                  ? "Requests the entire document (up to 750 KiB)."
+                  ? `Requests the entire document (up to ${maxAgentFile / 1024 / 1024} MiB).`
                   : `Requests fields: ${request.fields.join(", ")}`}
               </p>
               {entries ? (
