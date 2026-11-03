@@ -109,6 +109,12 @@ Local limits can be overridden before startup with `MACE_MAX_INPUT_MIB`, `MACE_B
 
 ## Backups and portability
 
+For passports, certificates, and confidential files, use the separate **Vault**.
+Files and metadata are encrypted in the browser with an independent passphrase
+and recovery key. Agents receive only explicitly approved one-time disclosures.
+The vault is excluded from wiki indexing, ingestion, and project exports; download
+its encrypted backup separately. See the [vault guide and security boundaries](docs/vault.md).
+
 Export an OKF bundle for portable Markdown and captured assets, or a full project ZIP to include current project metadata. Both exports include source captures and omit page history. Imports validate paths, expansion limits, frontmatter, and archive hashes before activation. Imports receive fresh project IDs. Unknown OKF metadata/types and v0.1 content are preserved; broken links produce warnings.
 
 For an operational backup, stop MACE and copy the **entire data directory**, including SQLite. The search index is rebuildable; jobs and hashed client records are not disposable. Project exports exclude global settings, API keys, client credentials, and in-flight jobs. Keep operational backups private.

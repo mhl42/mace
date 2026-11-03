@@ -24,6 +24,26 @@ Playwright runs real Chromium against the built UI and backend, using a mock syn
 
 `ruff check`, `ruff format --check`, TypeScript compilation, Vite production build, and Python wheel/sdist builds are included. The built wheel contains the UI assets; a separate installed-wheel smoke check passed for backend startup, asset serving, pairing, and the project API. The [OCR-fix validation run](https://github.com/mhl42/mace/actions/runs/39947552765) passed the complete suite on Ubuntu 24.04, macOS 15 Apple Silicon, and macOS 15 Intel. The four OCR fixture tests exercise the `/tmp` path case that previously failed on macOS: MACE now resolves the generated image path before passing it to Tesseract, avoiding Leptonica’s temporary-path rewriting.
 
+## Vault validation — 2026-11-03
+
+The encrypted-vault change passed 131 backend tests and all five Chromium browser
+journeys. The full backend run also encountered four existing OCR fixture failures
+because this environment has no Tesseract installation; the subsequent run
+excluded those four cases. Ruff, Prettier, TypeScript, the production frontend
+build, and wheel/sdist builds passed. The wheel was checked for the current UI,
+vault module, and Argon2 Web Worker.
+
+Vault coverage includes opaque storage and file permissions, exclusion from
+project exports, optimistic concurrency, invalid schemas/encodings, authenticated
+owner APIs, matching disclosure scopes, requester isolation, one-time concurrent
+collection, expiry, denial, revocation, and delayed approval rejection after lock.
+Chromium exercises actual browser encryption, wrong-passphrase rejection,
+recovery-key unlocking, plaintext-free uploads and durable storage, owner
+downloads, field/file approvals through MCP, untrusted field names, tampered
+backup rejection, restore after deletion or malformed storage, passphrase changes,
+navigation and inactivity locking, and mobile layout. These checks are not an
+independent cryptographic audit; see the [vault security boundaries](vault.md).
+
 ## Extraction matrix
 
 Fixtures are generated deterministically in `tests/test_ingestion.py` so their contents can be reviewed in source. Tests run the actual bounded subprocess converter, not mocked extraction.

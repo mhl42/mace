@@ -10,6 +10,7 @@ MACE is one FastAPI process with a React/TypeScript UI and the official MCP Pyth
   secrets.json               optional saved OpenAI key (0600)
   state.sqlite               jobs, retry receipts, OAuth grants/credentials, browser sessions, clients, derived pages/FTS/links
   control.sock               owner-only local pairing control
+  vault/encrypted.json       opaque browser-encrypted vault snapshot (outside projects)
   projects/<uuid>/
     project.json
     wiki/index.md
@@ -73,6 +74,12 @@ Native adapters use Python document libraries rather than MarkItDown, which the 
 Source/converter limits are configurable through validated `MACE_*` environment variables (see README); synthesis budgets are configurable in Settings. Context scores use FTS title/tag weighting, an exact-title preference, deterministic tie-breaking, and link expansion among current concepts. Captured reference text and generated indexes/logs are excluded from automatic context selection and expansion; a source can still be requested with explicit seed pages or `read_source`. Context packs omit change hashes; `read_page` retains the current hash for conditional writes. Draft/deprecated pages are excluded by default.
 
 ## Protocol references
+
+The [encrypted vault](vault.md) has separate browser-side keys and a ciphertext
+store outside project retrieval. Its two MCP tools request and collect explicit
+owner-approved disclosures, without granting general vault browsing. Plaintext
+disclosures are bounded, expire, and exist only in process memory; vault keys
+remain in the unlocked browser.
 
 - [Pinned OKF v0.2 specification](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/0b87c52c6ef999286c745e19998fdfcd03d5dbee/SPEC.md)
 - [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses)

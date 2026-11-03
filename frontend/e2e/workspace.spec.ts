@@ -130,8 +130,13 @@ test("pair, create, edit, search, ingestion, and agent settings", async ({
     .fill("Browser test agent");
   await page.getByRole("button", { name: "Create client token" }).click();
   await expect(page.locator(".token-box")).toBeVisible();
-  await page.getByRole("button", { name: "Revoke", exact: true }).click();
-  await expect(page.locator(".client").getByText(/Revoked/)).toBeVisible();
+  const browserAgent = page
+    .locator(".client")
+    .filter({ hasText: "Browser test agent" });
+  await browserAgent
+    .getByRole("button", { name: "Revoke", exact: true })
+    .click();
+  await expect(browserAgent.getByText(/Revoked/)).toBeVisible();
   expect(errors).toEqual([]);
   await page
     .getByRole("button", { name: "All projects", exact: false })

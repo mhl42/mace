@@ -11,6 +11,7 @@
     "format:check": "prettier --check src e2e *.ts *.json index.html"
   },
   "dependencies": {
+    "@noble/hashes": "2.0.1",
     "lucide-react": "^0.468.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

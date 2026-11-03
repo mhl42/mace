@@ -27,6 +27,7 @@ import { api, allItems, ApiError, setCsrf } from "./api";
 import agentConnectionsGuide from "../../docs/agent-connections.md?raw";
 import ingestionGuide from "../../docs/ingestion.md?raw";
 import "./style.css";
+import { Vault } from "./Vault";
 
 type Project = {
   id: string;
@@ -52,7 +53,7 @@ type Page = {
   read_only: boolean;
   protected: boolean;
 };
-type View = "projects" | "wiki" | "ingest" | "sources" | "settings";
+type View = "projects" | "wiki" | "ingest" | "sources" | "settings" | "vault";
 // Responses API + Structured Outputs support checked against OpenAI docs, 2026-10-23.
 const synthesisModels = [
   { id: "gpt-5.6-terra", label: "GPT-5.6 Terra (recommended)" },
@@ -695,6 +696,12 @@ function App() {
             {["Knowledge wiki", "Add knowledge", "Source library"][i]}
           </button>
         ))}
+        <button
+          className={"nav-item " + (view === "vault" ? "active" : "")}
+          onClick={() => navigate("vault")}
+        >
+          <LockKeyhole size={18} /> Vault
+        </button>
         <div className="sidebar-bottom">
           <div className="sidebar-note">
             <Link2 size={18} />
@@ -721,7 +728,9 @@ function App() {
                 ? "All projects"
                 : view === "settings"
                   ? "Settings & agents"
-                  : project?.name}
+                  : view === "vault"
+                    ? "Vault"
+                    : project?.name}
             </strong>
             {project?.archived && view !== "projects" && (
               <span className="pill">Archived</span>
@@ -759,6 +768,7 @@ function App() {
             <span className="sr-only">Working…</span>
           </div>
         )}
+        {view === "vault" && <Vault />}
         {view === "projects" && (
           <section className="content">
             <div className="page-heading">

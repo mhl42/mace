@@ -1,0 +1,247 @@
+import base64
+import copy
+import json
+import stat
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from mace.auth import OWNER
+from mace.errors import MaceError
+from mace.vault import MAX_DISCLOSURE, Vault
+
+
+def encoded(n):
+    return base64.b64encode(bytes(n)).decode()
+
+
+@pytest.fixture
+def envelope():
+    def blob(n):
+        return {"iv": encoded(12), "data": encoded(n)}
+
+    return {
+        "version": 1,
+        "id": "a" * 32,
+        "kdf": "argon2id-64m-t3-p4",
+        "salt": encoded(16),
+        "password": blob(48),
+        "recovery": blob(48),
+        "catalog": blob(32),
+        "documents": {"b" * 32: blob(80)},
+    }
+
+
+def agent(client, label="Agent"):
+    result = client.post("/api/clients", json={"label": label}).json()
+    return client.app.state.credentials.client(result["token"]), result
+
+
+def test_encrypted_storage_cas_and_project_export_exclusion(client, envelope):
+    assert client.get("/api/vault").json() == {"envelope": None, "revision": None}
+    body = {"envelope": envelope}
+    saved = client.put("/api/vault", json=body)
+    assert saved.status_code == 200
+    revision = saved.json()["revision"]
+    assert client.get("/api/vault").json() == {"envelope": envelope, "revision": revision}
+    assert client.get("/api/vault").headers["cache-control"] == "no-store"
+    assert client.put("/api/vault", json=body).status_code == 409
+    assert client.put("/api/vault", json={**body, "expected_revision": revision}).status_code == 200
+    path = client.app.state.store.root / "vault/encrypted.json"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    project = client.post("/api/projects", json={"name": "Public"}).json()["id"]
+    import io
+    import zipfile
+
+    with zipfile.ZipFile(io.BytesIO(client.get(f"/api/projects/{project}/export?full=true").content)) as z:
+        assert not any("vault" in name for name in z.namelist())
+    # Reinstantiation preserves encrypted data, but never agent disclosures.
+    vault = Vault(client.app.state.store)
+    assert vault.read()["revision"] == revision
+    assert vault.pending()["items"] == []
+
+
+def test_vault_rejects_plaintext_invalid_encoding_and_unpaired_requests(client, envelope):
+    invalid = copy.deepcopy(envelope)
+    invalid["filename"] = "passport-secret.pdf"
+    assert client.put("/api/vault", json={"envelope": invalid}).status_code == 422
+    invalid = copy.deepcopy(envelope)
+    invalid["catalog"]["iv"] = "!" * 16
+    assert client.put("/api/vault", json={"envelope": invalid}).status_code == 400
+    invalid = copy.deepcopy(envelope)
+    invalid["documents"] = {"../outside": invalid["catalog"]}
+    assert client.put("/api/vault", json={"envelope": invalid}).status_code == 400
+    assert (
+        client.put("/api/vault", json={"envelope": envelope}, headers={"X-Mace-CSRF": "wrong"}).status_code
+        == 403
+    )
+    client.cookies.clear()
+    assert client.get("/api/vault").status_code == 401
+
+
+def test_damaged_storage_can_be_restored_without_losing_cas(client, envelope):
+    assert client.put("/api/vault", json={"envelope": envelope}).status_code == 200
+    path = client.app.state.store.root / "vault/encrypted.json"
+    path.write_bytes(b"damaged encrypted snapshot")
+    damaged = client.get("/api/vault").json()
+    assert damaged["damaged"] and damaged["envelope"] is None and damaged["revision"]
+    assert client.put("/api/vault", json={"envelope": envelope}).status_code == 409
+    assert (
+        client.put(
+            "/api/vault", json={"envelope": envelope, "expected_revision": damaged["revision"]}
+        ).status_code
+        == 200
+    )
+    assert client.get("/api/vault").json()["envelope"] == envelope
+
+
+def test_agent_disclosure_bound_to_requester_once_and_not_persisted(client):
+    principal, token = agent(client)
+    other, _ = agent(client, "Other")
+    service = client.app.state.service
+    requested = service.call("request_vault_access", principal, purpose="Fill visa form", fields=["number"])
+    request_id = requested["request_id"]
+    assert service.call("collect_vault_response", principal, request_id=request_id) == {"status": "pending"}
+    with pytest.raises(MaceError, match="unavailable"):
+        service.call("collect_vault_response", other, request_id=request_id)
+    pending = client.get("/api/vault/requests").json()
+    assert pending["items"][0]["client_label"] == "Agent"
+    payload = {"fields": {"number": "CONFIDENTIAL-NUMBER-123"}}
+    assert (
+        client.post(
+            f"/api/vault/requests/{request_id}",
+            json={
+                "allow": True,
+                "epoch": pending["epoch"],
+                "payload": {"fields": {"extra": "leak"}},
+            },
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            f"/api/vault/requests/{request_id}",
+            json={
+                "allow": True,
+                "epoch": pending["epoch"],
+                "payload": payload,
+            },
+        ).status_code
+        == 200
+    )
+    root = client.app.state.store.root
+    for path in root.rglob("*"):
+        if path.is_file():
+            assert b"CONFIDENTIAL-NUMBER-123" not in path.read_bytes()
+    assert service.call("collect_vault_response", principal, request_id=request_id) == {
+        "status": "approved",
+        "payload": payload,
+    }
+    with pytest.raises(MaceError):
+        service.call("collect_vault_response", principal, request_id=request_id)
+    assert token["token"] not in json.dumps(pending)
+
+
+def test_lock_expiry_revocation_denial_and_approval_races(client, monkeypatch):
+    principal, token = agent(client)
+    vault = client.app.state.service.vault
+    clock = [1000.0]
+    monkeypatch.setattr("mace.vault.time.monotonic", lambda: clock[0])
+
+    def request():
+        return vault.request(principal, "Check identity", fields=["name"])["request_id"]
+
+    def approve(request_id):
+        return vault.decide(request_id, True, epoch=vault.epoch, payload={"fields": {"name": "Jane"}})
+
+    request_id = request()
+    epoch = vault.epoch
+    client.post("/api/vault/lock")
+    with pytest.raises(MaceError, match="locked"):
+        vault.decide(request_id, True, epoch=epoch, payload={"fields": {"name": "Jane"}})
+    approve(request_id)
+    client.post("/api/vault/lock")
+    with pytest.raises(MaceError):
+        vault.collect(principal, request_id)
+    request_id = request()
+    approve(request_id)
+    clock[0] += 61
+    vault.prune()
+    assert not vault.requests
+    request_id = request()
+    clock[0] += 301
+    with pytest.raises(MaceError):
+        approve(request_id)
+    request_id = request()
+    vault.decide(request_id, False, epoch=vault.epoch)
+    assert vault.collect(principal, request_id) == {"status": "denied"}
+    request_id = request()
+    approve(request_id)
+    client.delete("/api/clients/" + token["id"])
+    vault.prune()
+    assert not vault.requests
+    with pytest.raises(MaceError, match="revoked"):
+        vault.collect(principal, request_id)
+
+
+def test_concurrent_collection_delivers_once(client):
+    principal, _ = agent(client)
+    vault = client.app.state.service.vault
+    request_id = vault.request(principal, "Read", mode="document")["request_id"]
+    vault.decide(request_id, True, epoch=0, payload={"filename": "test.txt", "data_base64": encoded(10)})
+
+    def collect():
+        try:
+            return vault.collect(principal, request_id)["status"]
+        except MaceError:
+            return "unavailable"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(lambda _: collect(), range(2))) == ["approved", "unavailable"]
+
+
+def test_request_and_payload_bounds(client):
+    principal, _ = agent(client)
+    vault = client.app.state.service.vault
+    with pytest.raises(MaceError):
+        vault.request(OWNER, "Read", fields=["name"])
+    for kwargs in ({"fields": []}, {"fields": ["name", "name"]}, {"mode": "all"}):
+        with pytest.raises(MaceError):
+            vault.request(principal, "Read", **kwargs)
+    request_id = vault.request(principal, "Read", fields=["name"])["request_id"]
+    with pytest.raises(MaceError, match="1 MiB"):
+        vault.decide(request_id, True, epoch=0, payload={"fields": {"name": "x" * MAX_DISCLOSURE}})
+    vault.request(principal, "Read", fields=["name"])
+    vault.request(principal, "Read", fields=["name"])
+    with pytest.raises(MaceError, match="outstanding"):
+        vault.request(principal, "Read", fields=["name"])
+
+
+def test_mcp_vault_tools_use_authenticated_identity(client):
+    _, token = agent(client)
+    headers = {
+        "Authorization": "Bearer " + token["token"],
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-11-25",
+    }
+
+    def call(name, arguments):
+        response = client.post(
+            "/mcp",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            },
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["result"]
+
+    result = call("request_vault_access", {"purpose": "Check expiry", "fields": ["expiry"]})
+    assert not result.get("isError"), result
+    request_id = result["structuredContent"]["request_id"]
+    assert (
+        call("collect_vault_response", {"request_id": request_id})["structuredContent"]["status"] == "pending"
+    )

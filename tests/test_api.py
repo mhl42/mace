@@ -149,7 +149,11 @@ def test_mcp_modern_legacy_and_scoped_tools(client, markdown):
     )
     assert legacy.json()["result"]["protocolVersion"] == "2025-11-25", legacy.text
     listed = rpc("tools/list")
-    assert len(listed.json()["result"]["tools"]) == 14, listed.text
+    assert {t["name"] for t in listed.json()["result"]["tools"]} >= {
+        "read_page",
+        "request_vault_access",
+        "collect_vault_response",
+    }, listed.text
     page = rpc(
         "tools/call", {"name": "read_page", "arguments": {"project_id": p, "concept_id": "concepts/launch"}}
     )

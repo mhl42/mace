@@ -24,6 +24,7 @@ from .provider import OpenAIProvider
 from .service import Service
 from .store import Store
 from .util import safe_path
+from .vault import MAX_VAULT, Decision, VaultWrite
 
 
 class StrictModel(BaseModel):
@@ -163,11 +164,14 @@ class Boundary:
                 message = await receive()
                 if message["type"] == "http.request":
                     received += len(message.get("body", b""))
-                    limit = (
-                        65536
-                        if path in ("/authorize", "/token", "/register", "/revoke")
-                        else MAX_ARCHIVE + 1024 * 1024
-                    )
+                    if path in ("/authorize", "/token", "/register", "/revoke"):
+                        limit = 65536
+                    elif path == "/api/vault":
+                        limit = MAX_VAULT + 1024
+                    elif path.startswith("/api/vault/"):
+                        limit = 2 * 1024 * 1024
+                    else:
+                        limit = MAX_ARCHIVE + 1024 * 1024
                     if received > limit:
                         raise MaceError("LIMIT_EXCEEDED", "Request exceeds the endpoint body limit.", 413)
                 return message
@@ -195,6 +199,7 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
     provider = provider or OpenAIProvider(credentials)
     jobs = Jobs(store, provider)
     service = Service(store, jobs)
+    vault = service.vault
     mcp = build_mcp(service, oauth)
     mcp_app = mcp.streamable_http_app(stateless_http=True, json_response=True, host=host)
 
@@ -212,6 +217,11 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
                 cursor = projects["next_cursor"]
                 if cursor is None:
                     break
+
+    async def vault_janitor():
+        while True:
+            await asyncio.sleep(5)
+            await asyncio.to_thread(vault.prune)
 
     async def local_pair(reader, writer):
         try:
@@ -237,8 +247,9 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
             )
         try:
             async with mcp.session_manager.run():
+                tasks.append(asyncio.create_task(vault_janitor()))
                 if start_workers:
-                    tasks = [asyncio.create_task(jobs.worker()), asyncio.create_task(watcher())]
+                    tasks.extend([asyncio.create_task(jobs.worker()), asyncio.create_task(watcher())])
                 yield
         finally:
             for t in tasks:
@@ -247,6 +258,7 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
             server.close()
             await server.wait_closed()
             socket_path.unlink(missing_ok=True)
+            vault.requests.clear()
             store.close()
 
     app = FastAPI(
@@ -307,9 +319,30 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
     @app.post("/api/logout")
     def logout(request: Request):
         credentials.logout(request.cookies.get("mace_session", ""))
+        vault.clear_disclosures()
         response = JSONResponse({"ok": True})
         response.delete_cookie("mace_session")
         return response
+
+    @app.get("/api/vault")
+    def vault_read():
+        return vault.read()
+
+    @app.put("/api/vault")
+    def vault_write(data: VaultWrite):
+        return vault.write(data.envelope, data.expected_revision)
+
+    @app.post("/api/vault/lock")
+    def vault_lock():
+        return vault.clear_disclosures()
+
+    @app.get("/api/vault/requests")
+    def vault_requests():
+        return vault.pending()
+
+    @app.post("/api/vault/requests/{request_id}")
+    def vault_decide(request_id: str, data: Decision):
+        return vault.decide(request_id, **data.model_dump())
 
     @app.get("/api/oauth/requests/{request_id}")
     def oauth_request(request_id: str):

@@ -1,6 +1,7 @@
 from . import okf
 from .auth import authorize
 from .errors import MaceError
+from .vault import Vault
 
 
 class Service:
@@ -8,10 +9,15 @@ class Service:
 
     def __init__(self, store, jobs):
         self.store, self.jobs = store, jobs
+        self.vault = Vault(store)
 
     def call(self, name, principal, **args):
         writes = {"ingest_url", "ingest_text", "create_page", "update_page", "cancel_job"}
         authorize(principal, args.get("project_id"), "write" if name in writes else "read")
+        if name == "request_vault_access":
+            return self.vault.request(principal, **args)
+        if name == "collect_vault_response":
+            return self.vault.collect(principal, **args)
         methods = {
             "list_projects": self.store.projects,
             "get_project": self.store.project,

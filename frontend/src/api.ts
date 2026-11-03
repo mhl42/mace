@@ -20,6 +20,7 @@ export async function api<T = any>(
   const res = await fetch("/api" + path, {
     method,
     credentials: "same-origin",
+    keepalive: path === "/vault/lock",
     headers: {
       ...(body && !form ? { "Content-Type": "application/json" } : {}),
       ...(method !== "GET" ? { "X-Mace-CSRF": csrf } : {}),

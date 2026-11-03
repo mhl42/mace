@@ -973,6 +973,56 @@ code {
   align-items: center;
   gap: 9px;
 }
+.vault {
+  max-width: 1060px;
+}
+.vault form {
+  display: grid;
+  gap: 14px;
+  margin-top: 18px;
+}
+.vault label {
+  display: grid;
+  gap: 5px;
+}
+.vault .vault-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+.vault-check input {
+  width: auto;
+}
+.vault-entry {
+  border-top: 1px solid var(--line);
+  padding: 18px 0;
+  overflow-wrap: anywhere;
+}
+.vault-entry h3 {
+  margin: 0;
+}
+.vault-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0;
+}
+.vault-secret {
+  display: block;
+  overflow-wrap: anywhere;
+  padding: 16px;
+  background: var(--accent-light);
+}
+.vault dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 12px;
+}
+.vault dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .intake-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
