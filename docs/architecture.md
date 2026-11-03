@@ -1,6 +1,6 @@
 # Implementation notes
 
-MACE is one FastAPI process with a React/TypeScript UI and the official MCP Python SDK mounted at `/mcp`. HTTP and MCP share application policy and storage through `Service`. Browser administration requires a paired owner session; MCP clients connect through paired-browser OAuth or manual client tokens, with read-only or explicitly approved write access. Every lookup is project-scoped. No agent request accepts a host filesystem path.
+MACE is one FastAPI process with a React/TypeScript UI and the official MCP Python SDK mounted at `/mcp`. HTTP and MCP share application policy and storage through `Service`. Browser administration requires a paired owner session; MCP clients connect through paired-browser OAuth or manual client tokens, with read-only or explicitly approved write access. Knowledge lookups are project-scoped; the encrypted vault belongs to the local owner independently of projects. No agent request accepts a host filesystem path.
 
 ## Durable files and operational state
 
@@ -23,7 +23,7 @@ MACE is one FastAPI process with a React/TypeScript UI and the official MCP Pyth
     staging/external-conflicts/<transaction-id>/
 ```
 
-Markdown and original source bytes are authoritative. Operational jobs/client records, OAuth grants and refresh credentials, remembered browser sessions, and compact idempotency receipts in SQLite must be backed up. Only current wiki pages are stored; completed page snapshots are not retained. SQLite FTS5, link edges, and page caches are derived. Schema migrations preserve operational records and rebuild derived tables; startup scans authoritative Markdown. The root directory is mode 0700 and atomic file writes create mode-0600 files. Manual tokens, OAuth access/refresh tokens, authorization codes, and pending-approval identifiers are random opaque values stored as SHA-256 hashes. The SQLite file is mode 0600; SDK-issued confidential client registration secrets are kept in this owner-protected database. OAuth tables are operational records and are never exported. An environment `OPENAI_API_KEY` overrides the saved key and is identified in Settings.
+Markdown and original source bytes are authoritative. Operational jobs/client records, OAuth grants and refresh credentials, remembered browser sessions, and compact idempotency receipts in SQLite must be backed up. Only current wiki pages are stored; completed page snapshots are not retained. SQLite FTS5, link edges, and page caches are derived. Schema migrations preserve operational records and rebuild derived tables; startup scans authoritative Markdown. The root directory is mode 0700 and atomic file writes create mode-0600 files. Manual tokens, OAuth access/refresh tokens, authorization codes, and OAuth pending-approval identifiers are random opaque values stored as SHA-256 hashes. The SQLite file is mode 0600; SDK-issued confidential client registration secrets are kept in this owner-protected database. OAuth tables are operational records and are never exported. An environment `OPENAI_API_KEY` overrides the saved key and is identified in Settings.
 
 A process-wide advisory file lock rejects a second service on the same directory. Per-project reentrant locks serialize mutations and guard coherent reads; revision hashes are SHA-256 of exact bytes. Invalid external files are preserved and omitted from ordinary retrieval. A startup scan and five-second polling scan detect external modifications. Polling is used instead of an additional platform-specific watcher dependency.
 
@@ -61,7 +61,7 @@ Native adapters use Python document libraries rather than MarkItDown, which the 
 
 ## Bounds
 
-- Inputs: 50 MiB each, 20 per batch; HTTP batch/archive limit 256 MiB.
+- Knowledge inputs: 50 MiB each, 20 per batch; HTTP batch/archive limit 256 MiB.
 - Archives: 512 MiB expanded, 20,000 entries, no symlinks/traversal/duplicate paths/encryption.
 - Document containers: 200 MiB expanded, 10,000 entries.
 - PDF and image documents: 200 pages/frames.
@@ -70,16 +70,39 @@ Native adapters use Python document libraries rather than MarkItDown, which the 
 - URL retrieval: 60 seconds, five redirects, public HTTP(S) ports 80/443, validated numeric DNS destinations, no proxy environment. Requests ask for uncompressed transfer; servers insisting on compression fail explicitly, avoiding decompression amplification.
 - Context: 512–32,000 byte-v1 tokens; stable compact JSON serialization, whole-section fallback, citations retained, explicit truncation. Up to 200 initial search matches/seeds and bounded link expansion; search pagination remains available for larger result sets.
 - MCP: 4 MiB transport request-body cap; larger documents use browser uploads.
+- Vault: 20 MiB per file for storage and agent retrieval, 200 documents, and 64 MiB of encrypted data. Field disclosures are capped at 1 MiB of JSON. Full-file browser deliveries have a separate HTTP allowance for base64 expansion; the MCP inbound request cap does not set the outbound file limit. Approved, uncollected responses share a 64 MiB aggregate JSON budget.
 
 Source/converter limits are configurable through validated `MACE_*` environment variables (see README); synthesis budgets are configurable in Settings. Context scores use FTS title/tag weighting, an exact-title preference, deterministic tie-breaking, and link expansion among current concepts. Captured reference text and generated indexes/logs are excluded from automatic context selection and expansion; a source can still be requested with explicit seed pages or `read_source`. Context packs omit change hashes; `read_page` retains the current hash for conditional writes. Draft/deprecated pages are excluded by default.
 
-## Protocol references
+## Encrypted vault and agent approvals
 
 The [encrypted vault](vault.md) has separate browser-side keys and a ciphertext
 store outside project retrieval. Its two MCP tools request and collect explicit
 owner-approved disclosures, without granting general vault browsing. Plaintext
 disclosures are bounded, expire, and exist only in process memory; vault keys
-remain in the unlocked browser.
+remain in the unlocked browser. The vault is excluded from project ingestion,
+search, automatic context, and project/OKF exports.
+
+`request_vault_access` returns a request ID and `approval_url` constructed from the
+configured local service origin. The URL opens a focused page that pairs the
+browser if necessary, unlocks locally, and asks the owner to select a document and
+approve the exact requested fields or file. Pairing and unlocking are separate
+from consent. Owner-only `GET /api/vault/requests/{id}` returns request metadata
+and status without granting access or exposing an approved plaintext payload.
+Browser mutations require the usual paired session, Origin, and CSRF checks.
+
+Requests expire after five minutes. Approved results can be collected once by
+their requesting connection, within at most 60 seconds. Failures produce specific
+MCP errors; expired plaintext is removed and a small error record is retained for
+up to another 60 seconds. Revocation and process restart invalidate access.
+
+The focused page drops its keys and decrypted metadata after a decision while
+preserving the server's collectible result. An interrupted delivery uses a
+request-scoped cancellation without invalidating other approvals. The normal
+Vault screen's global lock clears uncollected approvals. Encrypted backups contain
+the vault's ciphertext and protected keys; transient requests/results are omitted.
+
+## Protocol references
 
 - [Pinned OKF v0.2 specification](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/0b87c52c6ef999286c745e19998fdfcd03d5dbee/SPEC.md)
 - [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses)

@@ -1,6 +1,6 @@
 # MACE — Multi-Agent Context Engine
 
-**MVP specification · Implementation baseline · 2026-10-23**
+**MVP specification · Implementation baseline · updated 2026-11-03**
 
 **Implementation authorization:** The owner requested implementation on 2026-10-23. The application is now implemented in this repository. See [implementation notes](docs/architecture.md) for concrete dependency versions, conservative byte-v1 budgets, native converter choices, and initial limits, and [validation](docs/validation.md) for tested coverage and remaining release checks. This specification remains the target behavior; implementation does not imply every release acceptance criterion has been independently certified.
 
@@ -12,14 +12,15 @@ The knowledge lives in ordinary Markdown files using the Open Knowledge Format (
 
 “Multi-agent” means multiple independent agent clients can share durable context safely. The MVP does not need an autonomous agent swarm or a task-orchestration framework.
 
-## 2. Scope and decisions proposed for approval
+## 2. Scope and decisions
 
-| Area | MVP proposal |
+| Area | Implementation scope |
 | --- | --- |
 | User model | One local owner; multiple agent clients acting for that owner. |
-| Hosting | One localhost service serving the UI, application API, and MCP endpoint. Linux is the first supported service installation target. |
+| Hosting | One localhost service serving the UI, application API, and MCP endpoint, with Linux and macOS user-service installers. |
 | Projects | Create, name, rename, archive, export, and restore separate knowledge bases. |
 | Knowledge storage | One portable OKF v0.2 bundle per project; Markdown remains authoritative. |
+| Confidential documents | A separate owner-scoped encrypted vault, browser unlocking, encrypted backups, and explicit one-time agent disclosures. |
 | Ingestion | File uploads and public HTTP(S) URLs; extraction followed by OpenAI-assisted wiki synthesis. |
 | OpenAI setup | API key and model configured in UI Settings. The key stays server-side. This reflects the clarified requirement: UI, not URL. |
 | Reading and editing | Search, project tree, Markdown reader, citations, backlinks, raw Markdown editor, preview, and conflict handling. Only the current page is stored; page history and restore are omitted. |
@@ -27,7 +28,7 @@ The knowledge lives in ordinary Markdown files using the Open Knowledge Format (
 | Search | Local full-text search and link traversal. Embeddings are deferred. |
 | Automatic updates | Publish validated ingestion results automatically; preserve human edits and surface conflicts for review. |
 | Suggested stack | Python/FastAPI backend, official Python MCP SDK, SQLite, React/TypeScript UI, pluggable document converters. |
-| Repository | Private `MHL42/mace`, initially containing this specification and README only. |
+| Repository | Private `mhl42/mace`, containing the application, specification, tests, and documentation. |
 
 Future work includes multi-user authentication, project roles, cloud/VPS hosting, remote MCP deployment, semantic retrieval, and broader connectors. These are architectural considerations, not MVP deliverables.
 
@@ -38,8 +39,10 @@ Future work includes multi-user authentication, project roles, cloud/VPS hosting
 3. **Build knowledge:** Select a project, drop files or paste URLs, and submit. See extraction and synthesis progress, warnings, token usage, and links to the resulting pages.
 4. **Explore:** Browse the wiki tree, search by text/type/tag, follow related concepts and backlinks, and inspect each page's sources.
 5. **Correct:** Edit Markdown and metadata, preview the result, and save. A stale editor receives a conflict rather than overwriting a newer revision.
-6. **Connect agents:** Copy the local MCP endpoint and create a client token. Agents discover projects, request bounded context, and optionally submit updates.
+6. **Connect agents:** Add the local MCP endpoint using browser-approved OAuth or a manual client token. Agents discover projects, request bounded context, and optionally submit updates.
 7. **Back up or move:** Export the current project and its captured sources. An exported wiki remains readable without MACE or a database.
+8. **Store confidential documents:** Create a vault with a separate passphrase, save the recovery key separately, and upload encrypted documents with optional confidential fields.
+9. **Approve vault access:** An agent requests fields or a document and receives an `approval_url`. Open it, pair the browser if necessary, unlock locally, select a document, and explicitly approve or deny. The agent collects approved information once; the page clears its unlocked state after the decision.
 
 ## 4. Domain model and project boundaries
 
@@ -55,8 +58,11 @@ Future work includes multi-user authentication, project roles, cloud/VPS hosting
 | Revision | A hash of the current page bytes, used only to reject stale writes; no saved page versions. |
 | Context pack | Bounded retrieval result containing current concept passages and provenance for an agent. |
 | Principal/client | Local owner plus a distinct credential and attribution label for each connected agent. |
+| Vault | Owner-scoped encrypted documents and catalog stored outside project wikis. |
+| Vault document | Encrypted original bytes plus encrypted title, filename, tags, and optional confidential fields. |
+| Vault access request | Expiring, connection-bound request for an explicitly approved disclosure; requests and responses exist only in process memory. |
 
-Every page, source, job, search, and mutation is scoped to a project ID. There is no process-wide “current project” for MCP calls. A UI-selected project is only browser state. Default search and synthesis must never combine projects.
+Every knowledge page, source, job, search, and mutation is scoped to a project ID. There is no process-wide “current project” for MCP calls. A UI-selected project is only browser state. Default search and synthesis must never combine projects. Vault operations are owner-scoped and independent of project selection; ordinary knowledge permissions never grant automatic access to vault contents.
 
 Project names are display values, not filesystem paths; renaming does not change the project ID or links. Archive is reversible and makes a project read-only. Permanent project/source deletion is deferred; the MVP favors archive, deprecation, and export.
 
@@ -70,13 +76,14 @@ The format requires typed YAML frontmatter on concept Markdown files. `index.md`
 
 ### 5.2 Proposed filesystem layout
 
-This is a design illustration; these runtime directories do not exist yet.
+Runtime data lives outside the source checkout. This layout illustrates project storage; see [implementation notes](docs/architecture.md) for operational files and recovery behavior.
 
 ```text
 <data-dir>/
   settings.json                    # Non-secret service settings
   secrets.json                     # Owner-only permissions; never exported
   state.sqlite                     # Durable jobs/client records + rebuildable indexes
+  vault/encrypted.json             # Browser-encrypted vault, outside OKF/project exports
   projects/<project-id>/
     project.json                   # Name, ID, archive state, timestamps
     wiki/                          # The OKF bundle boundary
@@ -216,6 +223,8 @@ Use the official OpenAI endpoint in the MVP. Provider-neutral application interf
 | Page editor | Raw Markdown and frontmatter, preview, validation feedback, explicit Save/Cancel, unsaved-change warning, and stale-write conflict handling. |
 | Review | Conflicting change sets with before/after/source views; accept, edit, or reject. |
 | Settings | OpenAI key/model/budgets, connection status, service information, and MCP client-token creation/revocation. |
+| Vault | Separate passphrase/recovery unlocking, encrypted document upload and catalog, early size warnings, one-time agent approvals, deletion, and encrypted backup/restore. |
+| Vault approval page | Request-specific URL, browser pairing if needed, local unlocking, document selection, exact disclosure review, and explicit approval/denial. Clear local secrets after a decision. |
 
 Permit manual page creation and editing even when OpenAI is unavailable. Rename/move changes the path-based concept ID and must update internal links and source references transactionally. Prefer deprecation over destructive page deletion in the MVP.
 
@@ -239,9 +248,9 @@ OAuth authorization requests expire after ten minutes; codes are single-use and 
 
 The initial OAuth implementation supports SDK dynamic registration (public and secret-based clients), not remote client-metadata fetching. It remains loopback-only: OAuth does not add a public listener, relay, cloud account, or multi-user access.
 
-### 9.2 Proposed tools
+### 9.2 Tools
 
-Names and JSON schemas are a proposed application contract. All collections are paginated. `project_id` is mandatory for project-scoped calls; every result includes its project identity.
+Names and JSON schemas are the application contract. Project collections are paginated. `project_id` is mandatory for project-scoped calls; those results include their project identity. Vault request/collection tools are scoped to the owner and requesting connection.
 
 | Tool | Key inputs | Result / effect |
 | --- | --- | --- |
@@ -259,6 +268,8 @@ Names and JSON schemas are a proposed application contract. All collections are 
 | `cancel_job` | project_id, job_id | Requests cancellation; write capability required. |
 | `create_page` | project_id, concept_id, markdown, idempotency_key | Validated new page; write capability required. |
 | `update_page` | project_id, concept_id, markdown, expected_revision | Conditional update; write capability required. |
+| `request_vault_access` | purpose, mode (`fields` or `document`), optional field names | Expiring request ID, `approval_url`, status, and current limits; no vault browsing or automatic content access. |
+| `collect_vault_response` | request_id | Pending/denied status, one-time approved fields or base64 file, or a specific MCP delivery error. Only the requesting connection may collect it. |
 
 File upload uses the browser/application API in the MVP. MCP does not accept arbitrary local filesystem paths. Clients cannot manage global secrets or tokens through these tools. Token identity supplies write attribution; a caller cannot claim another human's verification by passing a label. Imported `human:` metadata is displayed as an asserted provenance signal, not authenticated identity or authorization.
 
@@ -271,6 +282,41 @@ Retrieval is deterministic and LLM-free in the MVP: full-text ranking, exact tit
 Return `project_id`, query, passages, concept IDs, headings, source references, trust/lifecycle warnings, token count, and `truncated`. Automatic retrieval and link expansion use current concepts, excluding captured reference text and generated indexes/logs. Explicit seed pages may request source text. Never truncate silently. Preserve citations with selected passages. When nothing relevant fits or matches, return an explicit empty result rather than invented context. Deprecated or draft content is excluded by default but can be requested; unverified published content remains retrievable with its status visible.
 
 Application errors include `PROJECT_NOT_FOUND`, `PAGE_NOT_FOUND`, `VALIDATION_ERROR`, `REVISION_CONFLICT`, `UNSUPPORTED_FORMAT`, `LIMIT_EXCEEDED`, `AUTH_REQUIRED`, `FORBIDDEN`, and `PROVIDER_ERROR`. MCP maps these to structured tool-error results; HTTP endpoints use appropriate status codes. Error bodies never expose credentials or arbitrary host paths.
+
+### 9.4 Encrypted document vault
+
+The vault stores confidential documents independently of the knowledge pipeline.
+Encrypt original bytes and catalog metadata in the browser using authenticated
+encryption. A separate passphrase-derived key and random recovery key independently
+protect the random vault key. Durable backend storage contains only ciphertext and protected
+keys; it cannot decrypt the vault. The passphrase and recovery key never enter
+backend requests, URLs, agent arguments, or model context.
+
+Agents request exact fields or a full document. Each request returns an approval
+URL on the configured local service origin. The browser pairs if needed, unlocks
+locally, and requires explicit consent after the owner selects a document and
+reviews the disclosure. Neither browser pairing nor unlocking approves access.
+The focused page clears its keys after a decision; closing the completed page
+preserves the agent's one-time result. Cancelling an active page delivery affects
+only that request.
+
+Requests expire after five minutes. Approved plaintext exists only in process
+memory and can be collected once by the requesting connection, within at most 60
+seconds or the remaining request lifetime. Size, decryption, unavailable-field,
+delivery, lock, and expiry failures produce explicit MCP errors. Revocation and
+restart invalidate access. Ordinary wiki ingestion, search, automatic context,
+and project exports exclude the vault.
+
+Limits are 20 MiB per stored/retrieved document, 200 documents, and 64 MiB of
+encrypted vault data. Browser upload warnings appear before encryption. Full-file
+delivery allows base64 expansion separately; field responses are limited to 1 MiB
+of JSON. At most three requests per connection and 32 overall may be outstanding,
+with a 64 MiB aggregate budget for approved, uncollected response JSON.
+
+Encrypted backup restore verifies the catalog and every document before atomic
+replacement, using optimistic concurrency. Deletion affects the current vault,
+not prior backups, downloads, or already-disclosed information. Detailed format,
+recovery, and security boundaries are in the [vault guide](docs/vault.md).
 
 ## 10. Concurrency, durability, and external edits
 
@@ -335,7 +381,7 @@ The MVP is complete when the following observable outcomes pass:
 10. Two writers editing the same revision produce one accepted update and one actionable conflict, with no lost content.
 11. At least two concurrent MCP clients discover tools, read/search pages, and obtain cited context packs; older-client compatibility is covered by the documented protocol matrix.
 12. Context packs stay within the documented token budget, report truncation/empty results, and carry citations from one coherent project state without automatically expanding raw source captures.
-13. A read-only client cannot mutate content; revoked tokens fail promptly; a client cannot access another project's records by substituting IDs into scoped requests.
+13. A read-only client cannot mutate knowledge; revoked tokens fail promptly; project-scoped operations never mix records from another project. Client credentials grant access to the owner's projects, while vault contents require separate disclosure approval.
 14. Killing the service at each publication stage and restarting yields a complete old or new change set, without partially visible API/MCP state or duplicate publications.
 15. An external valid Markdown edit appears after rescan; malformed content is reported and preserved on disk.
 16. A bundle export passes the pinned OKF structural checks, retains source provenance, and is readable without MACE. Full-project export/import carries current project metadata and omits page history.
@@ -343,6 +389,11 @@ The MVP is complete when the following observable outcomes pass:
 18. Malicious Markdown, source prompt injection, traversal uploads, archive escapes, and private-network URL/redirect targets fail their relevant controls.
 19. Missing keys, OpenAI errors, rate limits, network interruption, and low-quality extraction show actionable status without corrupting published knowledge.
 20. On a documented 4-core/8-GiB SSD reference machine with 10,000 pages and up to 100 MiB of normalized text in one project, warm page reads target p95 under 200 ms and ordinary searches under 500 ms. Record measured results; LLM latency is excluded.
+
+21. Vault files and metadata remain encrypted in durable vault storage. Plaintext may leave through owner downloads or explicitly approved agent disclosures; unlock passphrases and recovery keys never enter backend requests or URLs.
+22. Vault approval URLs require paired-owner access, local unlocking, document selection, and explicit consent. Opening a link, pairing, or unlocking alone grants no disclosure; a completed page can close without revoking the collectible result.
+23. File-size warnings appear before upload. Agent delivery enforces the 20 MiB file limit and reports size, decryption, missing-field, expiry, and other delivery errors through MCP without leaving failed requests pending.
+24. Vault backup/restore, wrong-secret and tamper rejection, requester isolation, one-time collection, revocation, scoped cancellation, and exclusion from project exports are tested.
 
 Use unit tests for storage/format rules and retrieval budgeting, integration tests for persistence/concurrency/MCP, browser tests for the main journeys, and a small reviewed ingestion corpus for extraction and synthesis quality. Mock provider responses for repeatable automated tests; run separately authorized live-model smoke tests before release. Publish measured format support and limitations.
 

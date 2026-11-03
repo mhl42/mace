@@ -1,10 +1,10 @@
 # Validation and release status
 
-Validated on Linux on 2026-10-30 with Python 3.14.4, Node.js 22.23.1, the pinned `requirements.lock`, and `frontend/package-lock.json`. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key was used and no paid synthesis call was made.
+Latest local validation: Linux, 2026-11-03, using the pinned `requirements.lock` and `frontend/package-lock.json`. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key was used and no paid synthesis call was made. Earlier OCR and native macOS results below refer to the prior validation runs, rather than a new cross-platform certification of the vault changes.
 
 ## Automated coverage
 
-**127 backend tests and four browser journeys passed.** The backend suite covers:
+**143 backend tests and all five browser journeys passed.** Four existing OCR cases were excluded because this environment lacks Tesseract; they were not counted as passes. The backend suite covers:
 
 - Project naming, identity, archive/unarchive, restart persistence, and isolated page/source/job/search/context retrieval.
 - Exact-byte optimistic revisions, simultaneous competing writers, current pages without stored page history, explicit page protection, idempotency, moves, relative links, and provenance preservation.
@@ -13,7 +13,7 @@ Validated on Linux on 2026-10-30 with Python 3.14.4, Node.js 22.23.1, the pinned
 - Full-project and OKF export/import, current-page portability, compact legacy-receipt migration, and omission of legacy page history, archive hash validation, traversal, duplicate paths, symlinks, and captured-source integrity checks.
 - Browser pairing, remembered-browser restart persistence, cookie/server expiry renewal, durable logout and old-cookie rejection, independent browser sessions, exclusion from exports, same-origin/CSRF enforcement, Host validation, redacted settings validation errors, secret-file permissions, client capability and revocation.
 - OAuth discovery and dynamic registration, explicit paired-owner consent, read/write scope enforcement, PKCE and callback binding, authorization-code single use and expiry, access/refresh expiry, refresh rotation/downscoping/replay revocation, cross-client isolation, secret-based registration, issuer-bound errors, request size limits, manual-token compatibility, and restart persistence with resource binding across port changes.
-- MCP 2026-07-28 discovery and tool calls; 2025-11-25 initialization, all 14 tools, and nested page resources; simultaneous independent clients obtaining identical coherent context.
+- MCP 2026-07-28 discovery and tool calls; 2025-11-25 initialization, the 16-tool interface including vault requests/collection, and nested page resources; simultaneous independent clients obtaining identical coherent context.
 - Complete context-envelope budgeting, empty results, explicit truncation, keyed source provenance, and exclusion of captured source text unless explicitly requested.
 - Durable ingestion, content deduplication, immutable replacement source versions, protected-page review, cancellation, invalid provenance, saved-proposal reuse, and explicit retry after an unknown provider outcome.
 - Mocked Responses API requests with the configured model, schema, official endpoint, no tools, `store=false`, bounded retries, refusal/incomplete handling, and sanitized provider errors.
@@ -26,12 +26,9 @@ Playwright runs real Chromium against the built UI and backend, using a mock syn
 
 ## Vault validation — 2026-11-03
 
-The encrypted-vault change passed 131 backend tests and all five Chromium browser
-journeys. The full backend run also encountered four existing OCR fixture failures
-because this environment has no Tesseract installation; the subsequent run
-excluded those four cases. Ruff, Prettier, TypeScript, the production frontend
-build, and wheel/sdist builds passed. The wheel was checked for the current UI,
-vault module, and Argon2 Web Worker.
+Ruff, Prettier, TypeScript, the production frontend build, and wheel/sdist builds
+passed. The wheel was checked for the current UI, vault/approval backend, and
+Argon2 Web Worker.
 
 Vault coverage includes opaque storage and file permissions, exclusion from
 project exports, optimistic concurrency, invalid schemas/encodings, authenticated
@@ -44,13 +41,12 @@ backup rejection, restore after deletion or malformed storage, passphrase change
 navigation and inactivity locking, and mobile layout. These checks are not an
 independent cryptographic audit; see the [vault security boundaries](vault.md).
 
-Follow-up retrieval checks cover the 20 MiB decoded-file boundary, delivery through
+Retrieval checks cover the 20 MiB decoded-file boundary, delivery through
 both the browser HTTP API and MCP beyond the old size caps, early upload warnings,
 and browser-originated missing-field and decryption errors reaching the requesting
 agent as MCP tool errors. The vault suite also checks precise lock/expiry errors,
 error-result cleanup, and a bounded aggregate budget for uncollected responses.
-The original failure left agent requests pending after a browser delivery error;
-failed deliveries now end the request with a specific error code.
+Failed deliveries end the request with a specific error code visible to its agent.
 
 Approval-link checks cover the configured service origin, owner authentication,
 side-effect-free request details without disclosure payloads, expired/revoked
@@ -60,9 +56,7 @@ unlocks without granting access, previews only requested fields, and approves
 fields and complete files. Closing the finished page preserves collection;
 subsequent pages remain locked. Denial without unlocking and unknown links are
 covered, along with checks that unlock secrets never enter browser POST bodies.
-The approval-page regression run passed 143 backend tests (the four Tesseract
-cases remained excluded) and all five Chromium journeys, plus formatting, lint,
-TypeScript, frontend, and package builds. Unrelated workspace journeys reuse a
+Unrelated workspace journeys reuse a
 paired test session so fresh-browser vault and OAuth checks stay within the
 production pairing rate limit.
 

@@ -15,7 +15,7 @@ Each project has its own portable wiki: `concepts/` holds reusable pages organiz
 
 This follows [Andrej Karpathy's LLM Wiki idea](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f): retain sources and use an LLM to build and maintain interconnected knowledge over time. MACE stores its wikis using [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/0b87c52c6ef999286c745e19998fdfcd03d5dbee/SPEC.md), an open specification that [standardizes the LLM wiki pattern](https://cloud.google.com/blog/products/data-analytics/how-the-open-knowledge-format-can-improve-data-sharing) through shared Markdown and metadata conventions, making knowledge portable across tools and agents.
 
-The implementation includes projects, protected manual edits, full-text search, bounded context packs, durable ingestion and review, OpenAI settings, revocable client tokens, and portable import/export. Only the current wiki pages are stored; there is no page version history or restore feature. Source captures remain available as citation evidence. Agent context includes relevant current concepts by default, with source text available on request. Runtime knowledge and credentials live outside this repository.
+The implementation includes projects, protected manual edits, full-text search, bounded context packs, durable ingestion and review, OpenAI settings, revocable client tokens, portable import/export, and a separate encrypted document vault with browser approval for agent access. Only the current wiki pages are stored; there is no wiki page version history or restore feature. Source captures remain available as citation evidence. Agent context includes relevant current concepts by default, with source text available on request. Runtime knowledge, vault files, and credentials live outside this repository.
 
 ## Run locally
 
@@ -54,6 +54,10 @@ cd ..
 
 .venv/bin/mace serve
 ```
+
+After updating MACE, rebuild the frontend and restart the foreground process or
+configured user service so both the browser assets and MCP server use the new
+code. See the background-service instructions below and the [macOS restart guide](docs/macos-setup.md#background-service-optional).
 
 Open [the local workspace](http://127.0.0.1:7820). Enter the short-lived pairing code printed by the service. Reading, searching, writing, and exporting work without an OpenAI key. Configure an OpenAI key and choose a synthesis model from the dropdown in **Settings & agents** to synthesize sources. Save settings, then test the saved connection to confirm model access. The connection test makes a small billable API request.
 
@@ -105,15 +109,31 @@ Sources publish with their concepts after validation. Conflicts and protected pa
 
 Context uses **byte-v1**, an offline deterministic tokenizer with one token per UTF-8 byte. The complete compact JSON result, including provenance and token-count fields, is measured. Budgets are intentionally conservative and do not represent an LLM's tokenizer. Context defaults to 8,000 tokens, caps at 32,000, and reports truncation. Normalized source and configured input budgets also use byte-v1; output usage uses provider tokens.
 
-Local limits can be overridden before startup with `MACE_MAX_INPUT_MIB`, `MACE_BATCH_ITEMS`, `MACE_PDF_PAGES`, `MACE_FETCH_SECONDS`, `MACE_REDIRECTS`, `MACE_EXTRACT_SECONDS`, and `MACE_SOURCE_TOKENS`. Defaults are 50, 20, 200, 60, 5, 300, and 100000 respectively. Values are bounded and validated at startup. Browser upload hints and server checks use the configured values. For persistent configuration, use a systemd user-unit environment override on Linux or the LaunchAgent’s `EnvironmentVariables` dictionary on macOS, then restart the service.
+Limits for knowledge ingestion can be overridden before startup with `MACE_MAX_INPUT_MIB`, `MACE_BATCH_ITEMS`, `MACE_PDF_PAGES`, `MACE_FETCH_SECONDS`, `MACE_REDIRECTS`, `MACE_EXTRACT_SECONDS`, and `MACE_SOURCE_TOKENS`. Defaults are 50, 20, 200, 60, 5, 300, and 100000 respectively. Values are bounded and validated at startup. Browser upload hints and server checks use the configured values. For persistent configuration, use a systemd user-unit environment override on Linux or the LaunchAgent’s `EnvironmentVariables` dictionary on macOS, then restart the service.
 
-## Backups and portability
+## Confidential document vault
 
 For passports, certificates, and confidential files, use the separate **Vault**.
 Files and metadata are encrypted in the browser with an independent passphrase
-and recovery key. Agents receive only explicitly approved one-time disclosures.
-The vault is excluded from wiki indexing, ingestion, and project exports; download
-its encrypted backup separately. See the [vault guide and security boundaries](docs/vault.md).
+and recovery key. Store up to **20 MiB per document**, with a maximum of 200
+documents and 64 MiB of encrypted vault data. Oversized uploads show a warning
+before encryption. Vault operations do not use MACE's OpenAI key.
+
+Agents call `request_vault_access` and receive an `approval_url` to open or show
+as a link. The focused page pairs the browser if needed, asks for the vault
+passphrase, and lets you select a document and explicitly approve selected fields
+or the entire file. Pairing and unlocking alone do not grant access. Passphrases
+and recovery keys stay in the browser. The page clears its unlocked state after
+the decision; the agent uses `collect_vault_response` to retrieve approved data
+once, within at most 60 seconds. Requests expire after five minutes. Delivery
+failures return specific MCP errors, including size, decryption, and expiry errors.
+
+The vault is separate from wiki indexing, ingestion, and project exports. Download
+its encrypted backup separately, or include it in an operational data-directory
+backup. See the [vault guide and security boundaries](docs/vault.md) for recovery,
+limits, approval examples, and what happens after data is shared with an agent.
+
+## Backups and portability
 
 Export an OKF bundle for portable Markdown and captured assets, or a full project ZIP to include current project metadata. Both exports include source captures and omit page history. Imports validate paths, expansion limits, frontmatter, and archive hashes before activation. Imports receive fresh project IDs. Unknown OKF metadata/types and v0.1 content are preserved; broken links produce warnings.
 
@@ -138,6 +158,7 @@ The wheel includes the built browser assets; installed usage needs only Python, 
 
 - [Specification](spec.md)
 - [Architecture and recovery](docs/architecture.md)
+- [Encrypted vault and agent approvals](docs/vault.md)
 - [Validation, support, and remaining release checks](docs/validation.md)
 
 ## License

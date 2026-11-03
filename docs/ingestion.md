@@ -2,6 +2,12 @@
 
 Select or create a project first. MACE has three distinct ways to add content: synthesize captured sources, write pages directly, or import an existing project/wiki bundle.
 
+For passports, certificates, and confidential documents, use the separate
+**Vault**. It encrypts files and metadata in the browser, supports documents up to
+20 MiB, and lets you approve individual agent disclosures through an
+`approval_url`. Vault files do not enter this ingestion, extraction, or synthesis
+pipeline. See the [vault guide](vault.md).
+
 ## Choose a workflow
 
 | What you have | Browser workflow | MCP workflow | Uses MACE's OpenAI key? |
