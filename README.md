@@ -15,7 +15,7 @@ Each project has its own portable wiki: `concepts/` holds reusable pages organiz
 
 This follows [Andrej Karpathy's LLM Wiki idea](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f): retain sources and use an LLM to build and maintain interconnected knowledge over time. MACE stores its wikis using [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/0b87c52c6ef999286c745e19998fdfcd03d5dbee/SPEC.md), an open specification that [standardizes the LLM wiki pattern](https://cloud.google.com/blog/products/data-analytics/how-the-open-knowledge-format-can-improve-data-sharing) through shared Markdown and metadata conventions, making knowledge portable across tools and agents.
 
-The implementation includes projects, protected manual edits, full-text search, bounded context packs, durable ingestion and review, OpenAI settings, revocable client tokens, portable import/export, and a separate encrypted document vault with browser approval for agent access. Only the current wiki pages are stored; there is no wiki page version history or restore feature. Source captures remain available as citation evidence. Agent context includes relevant current concepts by default, with source text available on request. Runtime knowledge, vault files, and credentials live outside this repository.
+The implementation includes projects, protected manual edits, full-text search, bounded context packs, durable ingestion and review, OpenAI settings, revocable client tokens, portable import/export, and named encrypted document vaults with reviewed field extraction and browser approval for agent access and imports. Only the current wiki pages are stored; there is no wiki page version history or restore feature. Source captures remain available as citation evidence. Agent context includes relevant current concepts by default, with source text available on request. Runtime knowledge, vault files, and credentials live outside this repository.
 
 ## Run locally
 
@@ -85,7 +85,7 @@ On Linux, the installer writes a user systemd unit with restart-on-failure, owne
 
 See the [client connection guide](docs/agent-connections.md) for Claude Code/Desktop, Codex, Pi, OpenCode, and other MCP clients, with configuration examples and troubleshooting. It is also available under **Settings & agents → Connection setup** in the app.
 
-MACE supports both OAuth and manual bearer tokens. For **OAuth**, add the endpoint from **Settings & agents** (normally `http://127.0.0.1:7820/mcp`) using Streamable HTTP without a fixed bearer token. Save the server, then use the agent's Authenticate/Sign in action or login command to open MACE’s browser approval page. Pair the browser if needed, then approve read-only or read/write access. An OAuth dropdown is not required in the local HTTP dialog. No external login account or copied token is required. Revoke approved connections in Settings.
+MACE supports both OAuth and manual bearer tokens. For **OAuth**, add the endpoint from **Settings & agents** (normally `http://127.0.0.1:7820/mcp`) using Streamable HTTP without a fixed bearer token. Save the server, then use the agent's Authenticate/Sign in action or login command to open MACE’s browser approval page. The page opens directly on localhost; review and approve read-only or read/write access. An OAuth dropdown is not required in the local HTTP dialog. No external login account or copied token is required. Revoke approved connections in Settings.
 
 For a **manual bearer token**, create a client token in Settings. Paste the raw token into a dedicated Bearer token field, or configure this HTTP header. No OAuth sign-in is required for this method:
 
@@ -123,6 +123,16 @@ suggestions before encryption and saving. This optional, billable step sends
 extracted document text through MACE's API to OpenAI. Turn extraction off for
 manual fields and storage without a model call. Ordinary vault encryption and
 unlocking need no OpenAI key.
+
+Extraction progress, errors, and the number of fields found appear beside the
+import button. Empty recognition reports an explicit failure. OCR streams images
+directly to Tesseract, supporting scans above the old 8 MiB temporary-image limit
+within the 20 MiB upload limit. For a safe PNG/PDF OCR check using generated samples
+and no private documents or model calls, run:
+
+```bash
+.venv/bin/python scripts/check-ocr.py
+```
 
 Agents call `request_vault_access`, optionally with a known `vault_name`, and
 receive an `approval_url`. The page opens directly on localhost, asks for the

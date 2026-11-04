@@ -58,9 +58,10 @@ Future work includes multi-user authentication, project roles, cloud/VPS hosting
 | Revision | A hash of the current page bytes, used only to reject stale writes; no saved page versions. |
 | Context pack | Bounded retrieval result containing current concept passages and provenance for an agent. |
 | Principal/client | Local owner plus a distinct credential and attribution label for each connected agent. |
-| Vault | Owner-scoped encrypted documents and catalog stored outside project wikis. |
+| Vault | A named, owner-scoped encrypted collection with its own passphrase, recovery key, documents, and catalog outside project wikis. |
 | Vault document | Encrypted original bytes plus encrypted title, filename, tags, and optional confidential fields. |
 | Vault access request | Expiring, connection-bound request for an explicitly approved disclosure; requests and responses exist only in process memory. |
+| Vault import request | Expiring, connection-bound file and field suggestions supplied by a writable agent for browser review, encryption, and storage in a chosen vault. |
 
 Every knowledge page, source, job, search, and mutation is scoped to a project ID. There is no process-wide “current project” for MCP calls. A UI-selected project is only browser state. Default search and synthesis must never combine projects. Vault operations are owner-scoped and independent of project selection; ordinary knowledge permissions never grant automatic access to vault contents.
 
@@ -173,7 +174,7 @@ Offer two exports: an OKF bundle containing `wiki/`, and a full project archive 
 | Public URLs | Fetch a single HTTP(S) page or downloadable supported document. Capture final URL, retrieval time, content hash, title, and source bytes. |
 | Other formats | Register additional adapters later. Report unsupported legacy Office, proprietary, encrypted, or corrupt files explicitly. |
 
-The initial converter candidate is [Microsoft MarkItDown](https://github.com/microsoft/markitdown), whose documented coverage includes common office/text formats, PDF, images, and EPUB. Its optional dependencies and extraction quality must be verified with fixtures; listing a format upstream is not MACE's acceptance test. OCR is a separate capability that must be included and tested in the supported installation.
+The implementation uses native Python document libraries and Tesseract OCR through a bounded, network-denied converter subprocess. MarkItDown was an initial candidate; the supported format matrix is verified against MACE's own fixtures. OCR streams images directly to Tesseract and requires its English language data. The safe `scripts/check-ocr.py` installation check generates PNG/PDF samples without private documents or model calls.
 
 Audio/video transcription, email mailbox connectors, authenticated websites, JavaScript browser rendering, recursive website crawling, and arbitrary archive expansion are outside the first release. A blocked/login-only/empty page is reported as such. URLs pointing to downloadable documents use the same converter pipeline as uploads.
 
@@ -224,7 +225,7 @@ Use the official OpenAI endpoint in the MVP. Provider-neutral application interf
 | Page editor | Raw Markdown and frontmatter, preview, validation feedback, explicit Save/Cancel, unsaved-change warning, and stale-write conflict handling. |
 | Review | Conflicting change sets with before/after/source views; accept, edit, or reject. |
 | Settings | OpenAI key/model/budgets, connection status, service information, and MCP client-token creation/revocation. |
-| Vault | Separate passphrase/recovery unlocking, encrypted document upload and catalog, early size warnings, one-time agent approvals, deletion, and encrypted backup/restore. |
+| Vault | Named-vault creation/selection with independent passphrase/recovery unlocking; optional field extraction and review; progress/errors beside import controls; early size warnings; encrypted document/catalog storage; agent approvals; rename/delete; per-vault backup/restore. |
 | Vault approval page | Request-specific URL, named-vault selection, local unlocking, document/field review, and explicit import/disclosure approval or denial. Clear local secrets after a decision. |
 
 Permit manual page creation and editing even when OpenAI is unavailable. Rename/move changes the path-based concept ID and must update internal links and source references transactionally. Prefer deprecation over destructive page deletion in the MVP.
@@ -307,6 +308,12 @@ manual fields and storage without a model call, including after extraction failu
 Conversion temporary directories are private, preferably memory-backed on Linux,
 and cleaned on completion, error, or cancellation. Extraction runs at most twice
 concurrently and never creates knowledge jobs, sources, or durable plaintext.
+Stream OCR image bytes directly to Tesseract so accepted scans do not depend on
+the converter's 8 MiB output-file limit. Reject empty recognition using actual
+document text, excluding generated page/frame headings. Empty model field lists
+return `FIELDS_NOT_FOUND`; show progress, field counts, and actionable errors beside
+the import controls. Report safe converter/OCR stages without raw stderr or private
+document details.
 
 Agents can request exact fields or a complete file, optionally naming a vault
 already known to the user. They cannot discover stored vault content. Request URLs

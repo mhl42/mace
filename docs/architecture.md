@@ -57,7 +57,7 @@ The provider uses the official OpenAI Responses API, schema-constrained output, 
 
 Manual edits protect pages. Accepting a reviewed change also protects it. Imported verifications are assertions, not authenticated identity. MACE-issued verification of a previous revision is removed when content changes; retained imported verifications are marked stale. Captured source pages and indexes/logs are read-only through write interfaces.
 
-Native adapters use Python document libraries rather than MarkItDown, which the draft identified as a candidate. No conversion code fetches embedded URLs. A Linux seccomp filter denies socket operations; macOS starts the converter through `/usr/bin/sandbox-exec` with a network-denying Seatbelt profile inherited by OCR children. Missing isolation fails closed. Resource limits cap CPU and output on both platforms; Linux additionally caps address space at 1.5 GiB. macOS has no equivalent hard memory cap in this implementation. The parent enforces a five-minute wall-clock timeout. OCR uses Tesseract. Inputs are treated as documents, never executable programs. The OS account remains the trust boundary; this is not a multi-user hostile-code hosting sandbox.
+Native adapters use Python document libraries rather than MarkItDown, which the draft identified as a candidate. No conversion code fetches embedded URLs. A Linux seccomp filter denies socket operations; macOS starts the converter through `/usr/bin/sandbox-exec` with a network-denying Seatbelt profile inherited by OCR children. Missing isolation fails closed. Resource limits cap CPU and output on both platforms; Linux additionally caps address space at 1.5 GiB. macOS has no equivalent hard memory cap in this implementation. The parent enforces a five-minute wall-clock timeout. OCR streams PNG bytes to Tesseract's standard input, avoiding temporary image paths and their per-file size limit. Empty recognition is checked using actual document text, excluding generated page/frame headings. Inputs are treated as documents, never executable programs. The OS account remains the trust boundary; this is not a multi-user hostile-code hosting sandbox.
 
 ## Bounds
 
@@ -65,7 +65,7 @@ Native adapters use Python document libraries rather than MarkItDown, which the 
 - Archives: 512 MiB expanded, 20,000 entries, no symlinks/traversal/duplicate paths/encryption.
 - Document containers: 200 MiB expanded, 10,000 entries.
 - PDF and image documents: 200 pages/frames.
-- Extraction: 280 CPU seconds, 300 wall seconds, 1.5 GiB address space, 8 MiB output.
+- Extraction: 280 CPU seconds, 300 wall seconds, 1.5 GiB address space on Linux, and 8 MiB per output file. OCR image bytes travel through a pipe.
 - Normalized text and synthesis input: up to 100,000 byte-v1 tokens; no silent truncation.
 - URL retrieval: 60 seconds, five redirects, public HTTP(S) ports 80/443, validated numeric DNS destinations, no proxy environment. Requests ask for uncompressed transfer; servers insisting on compression fail explicitly, avoiding decompression amplification.
 - Context: 512–32,000 byte-v1 tokens; stable compact JSON serialization, whole-section fallback, citations retained, explicit truncation. Up to 200 initial search matches/seeds and bounded link expansion; search pagination remains available for larger result sets.
@@ -101,6 +101,11 @@ on Linux; these are cleaned on completion, failure, or cancellation. Results are
 not placed in knowledge jobs, wiki/FTS, or durable staging. The browser reviews
 and edits the fields before encrypting and saving. Provider calls use the same
 budgets and safe error handling as synthesis, with `store=false` and no tools.
+An empty field result returns `FIELDS_NOT_FOUND`. Progress, field counts, and
+errors appear beside the browser import controls. OCR failures expose safe stage
+and reason codes, with raw engine stderr and document contents omitted. The
+`scripts/check-ocr.py` diagnostic exercises PNG and scanned-PDF conversion using
+generated samples without vault access or model calls.
 
 For MCP imports, the calling agent provides extracted fields and file bytes to
 `request_vault_import`. Bounded transient memory holds them while the owner opens

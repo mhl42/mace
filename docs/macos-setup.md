@@ -1,6 +1,6 @@
 # macOS setup
 
-MACE runs as a local Python service with a browser interface on Intel and Apple Silicon Macs. Use a current macOS release with Python 3.11+ and Node.js 22+; the CI configuration targets macOS 15 on both architectures with Python 3.14. The backend, OCR, browser, and packaging checks passed on both Mac architectures in [GitHub Actions](https://github.com/mhl42/mace/actions/runs/39947552765). Login-time LaunchAgent behavior still needs verification on a desktop.
+MACE runs as a local Python service with a browser interface on Intel and Apple Silicon Macs. Use a current macOS release with Python 3.11+ and Node.js 22+; the CI configuration targets macOS 15 on both architectures with Python 3.14. The named-vault backend, OCR size fix, synthetic PNG/PDF check, browser journeys, and packaging passed on both Mac architectures in [GitHub Actions](https://github.com/mhl42/mace/actions/runs/41806873568). Login-time LaunchAgent behavior still needs verification on a desktop.
 
 ## Install and run
 

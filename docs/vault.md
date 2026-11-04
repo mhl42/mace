@@ -28,10 +28,10 @@ configured OpenAI model, using the key, model, and budgets saved in **Settings &
 agents**. It makes a billable model request. The request uses structured output,
 `store=false`, no conversation, and no tools. This disables response storage; it
 does not promise that the provider has no other retention. The original file is
-not uploaded to OpenAI by this flow. Progress, errors, and the number of fields found appear beside the import controls.
-Review warnings and correct the suggested
-fields before clicking **Encrypt and save document**. Nothing is added to the
-vault until that final step. Model and OCR suggestions can be wrong.
+not uploaded to OpenAI by this flow. Progress, errors, and the number of fields
+found appear beside the import controls. Review warnings and correct the suggested
+fields before clicking **Encrypt and save document**. Nothing is added to the vault
+until that final step. Model and OCR suggestions can be wrong.
 
 Typical fields include `passport_number`, `full_name`, `date_of_birth`,
 `nationality`, `issuing_country`, `issue_date`, `expiry_date`,
@@ -52,6 +52,11 @@ a private temporary directory, preferably memory-backed `/dev/shm` on Linux,
 removed after success, failure, or cancellation; other hosts may temporarily write
 plaintext to their system temporary directory. Model input and suggestions remain
 transient in the service and browser.
+
+For an installation check, run `.venv/bin/python scripts/check-ocr.py` from the
+repository directory. It generates its own PNG and scanned PDF and reports OCR
+failures without opening private documents or making model calls. See the
+[macOS troubleshooting steps](macos-setup.md#troubleshooting-and-checks).
 
 Search matches titles and tags only in the unlocked browser. Downloads produce
 ordinary decrypted files. Uploaded files are downloaded, never rendered as active

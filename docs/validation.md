@@ -1,6 +1,6 @@
 # Validation and release status
 
-Latest local validation: Linux, 2026-11-04, using the pinned `requirements.lock` and `frontend/package-lock.json`. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key was used and no paid synthesis call was made. Earlier OCR and native macOS results below refer to the prior validation runs, rather than a new cross-platform certification of the vault changes.
+Latest runtime validation: 2026-11-04, commit `3489e73`, using the pinned `requirements.lock` and `frontend/package-lock.json`. The [complete validation run](https://github.com/mhl42/mace/actions/runs/41806873568) passed on Ubuntu 24.04, macOS 15 Apple Silicon, and macOS 15 Intel, including named vaults, extraction feedback, the OCR size fix, the synthetic OCR check, browser journeys, and packaging. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key or paid model call was used. Documentation updates after that commit do not change runtime behavior.
 
 ## Automated coverage
 
@@ -22,7 +22,7 @@ Latest local validation: Linux, 2026-11-04, using the pinned `requirements.lock`
 
 Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover direct localhost startup, named vaults, field extraction, agent imports, projects, manual create/edit/preview, search, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, a 390-pixel viewport without horizontal overflow, synthesis-model selection and persistence, preservation of previously saved model IDs, the bundled client connection guide, and the OAuth consent/callback/token/revocation journey at a 390-pixel viewport.
 
-`ruff check`, `ruff format --check`, TypeScript compilation, Vite production build, and Python wheel/sdist builds are included. The built wheel contains the UI assets; a separate installed-wheel smoke check passed for backend startup, asset serving, and the project API (historical check before pairing removal). The [OCR-fix validation run](https://github.com/mhl42/mace/actions/runs/39947552765) passed the complete suite on Ubuntu 24.04, macOS 15 Apple Silicon, and macOS 15 Intel. The OCR fixtures exercise images and scanned PDFs through the real engine. OCR now streams image bytes directly to Tesseract, removing its dependence on generated image paths and their temporary-file size limit.
+`ruff check`, `ruff format --check`, TypeScript compilation, Vite production build, and Python wheel/sdist builds are included in the complete validation run linked above. The built wheel contains the UI assets; a separate installed-wheel smoke check passed for backend startup, asset serving, and the project API (historical check before pairing removal). The OCR fixtures exercise images and scanned PDFs through the real engine. OCR now streams image bytes directly to Tesseract, removing its dependence on generated image paths and their temporary-file size limit.
 
 ## Vault validation — 2026-11-04
 
