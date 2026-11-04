@@ -112,6 +112,21 @@ rm "$HOME/Library/LaunchAgents/local.mace.plist"
 - **Extraction isolation unavailable:** macOS extraction requires `/usr/bin/sandbox-exec`. It denies network access to converters and their children. If the OS removes it or disallows its use, extraction fails rather than running without isolation. Other workspace features remain available.
 - **Large document failures:** split documents before importing. CPU, elapsed-time, output, page, and input-size limits apply on both platforms. Unlike Linux, macOS does not have an enforced 1.5-GiB address-space limit here.
 
+If PDF/image extraction fails, run this safe check from the repository directory:
+
+```bash
+.venv/bin/python scripts/check-ocr.py
+```
+
+It generates its own PNG and scanned PDF, exercises the same isolated converter
+used by the vault, and reports the failing stage. It never opens vaults or private
+files and makes no model calls. Use the same Python environment and PATH as the
+running service. Check `tesseract --list-langs` if the result says language data
+is unavailable; a standard [Homebrew Tesseract installation](https://formulae.brew.sh/formula/tesseract)
+includes English data. Restart the service after repairing OCR dependencies.
+Extraction failures appear beside the vault import button. New versions stream
+images directly to Tesseract, avoiding temporary PNG path and file-size failures.
+
 To run development checks from the repository directory:
 
 ```bash
@@ -121,6 +136,6 @@ cd ..
 TMPDIR=/tmp PYTEST_ADDOPTS="--basetemp=/tmp/mace-tests" ./scripts/check.sh
 ```
 
-The short test directory avoids macOS Unix socket path limits. Pytest clears `/tmp/mace-tests` for each run; reserve it for these tests. The checks include real converter/OCR execution, network-denial probes for the converter and its children, API/MCP tests, browser journeys, and wheel packaging. They do not call a paid model or install a background service.
+The fixed test directory makes temporary test files predictable. Pytest clears `/tmp/mace-tests` for each run; reserve it for these tests. The checks include real converter/OCR execution, network-denial probes for the converter and its children, API/MCP tests, browser journeys, and wheel packaging. They do not call a paid model or install a background service.
 
 For next steps, see [agent connections](agent-connections.md) and [adding sources and knowledge](ingestion.md).

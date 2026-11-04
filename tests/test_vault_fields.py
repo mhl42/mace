@@ -1,6 +1,9 @@
 import base64
+import io
 import json
+import random
 import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +13,7 @@ from test_ingestion import image_fixture, text_pdf
 from mace.api import create_app
 from mace.auth import Credentials
 from mace.errors import MaceError
+from mace.extract import convert, extract
 from mace.provider import DocumentFields, OpenAIProvider
 from mace.vault_fields import FieldExtractor
 
@@ -158,3 +162,55 @@ async def test_field_provider_uses_selected_model_schema_and_no_response_storage
     assert "tools" not in observed
     assert "UNTRUSTED DATA" in observed["input"][0]["content"]
     assert "Passport number" in json.loads(observed["input"][1]["content"])["document_text"]
+
+
+@pytest.mark.parametrize("suffix,format", [(".png", "PNG"), (".pdf", "PDF")])
+def test_empty_ocr_does_not_become_page_heading_evidence(monkeypatch, suffix, format):
+    monkeypatch.setattr("mace.extract.ocr", lambda image, warnings: "")
+    with pytest.raises(MaceError) as failure:
+        convert(image_fixture(format), suffix)
+    assert failure.value.code == "EXTRACTION_EMPTY"
+
+
+def test_model_without_fields_reports_empty_result_instead_of_success(field_client):
+    client, provider = field_client
+    provider.proposal = {"fields": [], "warnings": []}
+    response = client.post(
+        "/api/vault/extract-fields",
+        json={"filename": "passport.pdf", "data_base64": base64.b64encode(text_pdf()).decode()},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "FIELDS_NOT_FOUND"
+
+
+def test_ocr_language_failure_is_actionable_and_does_not_echo_document_details(monkeypatch):
+    monkeypatch.setattr("mace.extract.shutil.which", lambda name: "/fake/tesseract")
+
+    def failed(*args, **kwargs):
+        raise subprocess.CalledProcessError(
+            1,
+            ["tesseract"],
+            stderr=b"Error opening data file /private/CONFIDENTIAL/eng.traineddata\nFailed loading language 'eng'\nTesseract couldn't load any languages!",
+        )
+
+    monkeypatch.setattr("mace.extract.subprocess.run", failed)
+    with pytest.raises(MaceError) as failure:
+        convert(image_fixture("PNG"), ".png")
+    assert failure.value.code == "EXTRACTION_UNAVAILABLE"
+    assert "language data" in failure.value.message
+    assert "CONFIDENTIAL" not in json.dumps(failure.value.result())
+
+
+async def test_ocr_accepts_valid_images_larger_than_converter_temporary_file_limit(tmp_path, monkeypatch):
+    from PIL import Image
+
+    binary = tmp_path / "tesseract"
+    binary.write_text("#!/bin/sh\ncat >/dev/null\nprintf 'conf\\ttext\\n95\\tSynthetic OCR evidence\\n'\n")
+    binary.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":/usr/bin:/bin")
+    image = Image.frombytes("RGB", (1800, 1800), random.Random(0).randbytes(1800 * 1800 * 3))
+    data = io.BytesIO()
+    image.save(data, format="PNG")
+    assert 8 * 1024**2 < len(data.getvalue()) < 20 * 1024**2
+    result = await extract(data.getvalue(), "scan.png", confidential=True)
+    assert "Synthetic OCR evidence" in result["text"]

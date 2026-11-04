@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import {
   sendVaultDecision,
   type AccessRequest,
@@ -140,6 +140,9 @@ function VaultEditor({
   const [analyze, setAnalyze] = useState(true);
   const [reviewed, setReviewed] = useState(false);
   const [extractionWarnings, setExtractionWarnings] = useState<string[]>([]);
+  const [importError, setImportError] = useState("");
+  const [importNotice, setImportNotice] = useState("");
+  const [importBusy, setImportBusy] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [requests, setRequests] = useState<Requests>({ epoch: 0, items: [] });
@@ -167,6 +170,7 @@ function VaultEditor({
   const fileInput = useRef<HTMLInputElement>(null);
   const backupInput = useRef<HTMLInputElement>(null);
   const activeDelivery = useRef<string | null>(null);
+  const importFeedback = useRef<HTMLDivElement>(null);
   const maxAgentFile = requests.limits?.max_document_bytes ?? MAX_FILE;
   const maxUpload = Math.min(
     MAX_FILE,
@@ -203,6 +207,9 @@ function VaultEditor({
     setFile(null);
     setReviewed(false);
     setExtractionWarnings([]);
+    setImportError("");
+    setImportNotice("");
+    setImportBusy(false);
     setBackup(null);
     setReplace(false);
     setDeleting(null);
@@ -267,7 +274,15 @@ function VaultEditor({
     };
   }, []);
 
-  async function run(action: (check: () => void) => Promise<void>) {
+  useEffect(() => {
+    if (importError || importNotice)
+      importFeedback.current?.scrollIntoView({ block: "nearest" });
+  }, [importError, importNotice]);
+
+  async function run(
+    action: (check: () => void) => Promise<void>,
+    feedback: "general" | "import" = "general",
+  ) {
     const current = generation.current;
     const check = () => {
       if (current !== generation.current) throw new Error("Vault locked.");
@@ -275,13 +290,32 @@ function VaultEditor({
     setBusy(true);
     setError("");
     setNotice("");
+    setImportError("");
+    setImportNotice("");
+    setImportBusy(feedback === "import");
     try {
       await action(check);
     } catch (e) {
-      if (current === generation.current)
-        setError((e as Error).message || "Vault operation failed.");
+      if (current === generation.current) {
+        (feedback === "import" ? setImportError : setError)(
+          (e as Error).message || "Vault operation failed.",
+        );
+        if (
+          feedback === "import" &&
+          e instanceof ApiError &&
+          Array.isArray(e.details.warnings)
+        )
+          setExtractionWarnings(
+            e.details.warnings.filter(
+              (w): w is string => typeof w === "string",
+            ),
+          );
+      }
     } finally {
-      if (current === generation.current) setBusy(false);
+      if (current === generation.current) {
+        setBusy(false);
+        setImportBusy(false);
+      }
     }
   }
   function activate(value: Session) {
@@ -364,16 +398,20 @@ function VaultEditor({
         abort.current.signal,
       );
       check();
+      setExtractionWarnings(result.warnings);
+      if (!result.fields || Object.keys(result.fields).length === 0)
+        throw new Error(
+          "No fields were found in the document. Try a clearer scan or enter fields manually.",
+        );
       const fields = { ...result.fields, ...manual };
       setFieldText(
         Object.entries(fields)
           .map(([k, v]) => `${k}=${v.replace(/[\r\n]+/g, " ")}`)
           .join("\n"),
       );
-      setExtractionWarnings(result.warnings);
       setReviewed(true);
-      setNotice(
-        "Review the suggested fields, correct any mistakes, then encrypt and save.",
+      setImportNotice(
+        `Found ${Object.keys(result.fields).length} fields. Review the suggestions, correct any mistakes, then encrypt and save.`,
       );
     } finally {
       bytes.fill(0);
@@ -403,7 +441,7 @@ function VaultEditor({
       setReviewed(false);
       setExtractionWarnings([]);
       if (fileInput.current) fileInput.current.value = "";
-      setNotice("Document encrypted and saved.");
+      setImportNotice("Document encrypted and saved.");
     } finally {
       bytes.fill(0);
     }
@@ -510,7 +548,7 @@ function VaultEditor({
           {notice}
         </div>
       )}
-      {busy && <p role="status">Working securely…</p>}
+      {busy && !importBusy && <p role="status">Working securely…</p>}
       {!snapshot ? (
         <p>Loading vault…</p>
       ) : !entries ? (
@@ -639,7 +677,10 @@ function VaultEditor({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void run(analyze && !reviewed ? extractFields : upload);
+                void run(
+                  analyze && !reviewed ? extractFields : upload,
+                  "import",
+                );
               }}
             >
               <label>
@@ -656,6 +697,8 @@ function VaultEditor({
                     setFile(e.target.files?.[0] || null);
                     setReviewed(false);
                     setExtractionWarnings([]);
+                    setImportError("");
+                    setImportNotice("");
                     setFieldText("");
                   }}
                 />
@@ -722,10 +765,30 @@ function VaultEditor({
                 64 MiB encrypted.
               </p>
               <button className="primary" disabled={busy || uploadTooLarge}>
-                {analyze && !reviewed
-                  ? "Extract fields and review"
-                  : "Encrypt and save document"}
+                {importBusy
+                  ? analyze && !reviewed
+                    ? "Extracting fields…"
+                    : "Encrypting document…"
+                  : analyze && !reviewed
+                    ? "Extract fields and review"
+                    : "Encrypt and save document"}
               </button>
+              {importBusy && (
+                <p role="status">
+                  {analyze && !reviewed
+                    ? "Reading the document and extracting fields…"
+                    : "Encrypting and saving the document…"}
+                </p>
+              )}
+              {(importError || importNotice) && (
+                <div
+                  ref={importFeedback}
+                  role={importError ? "alert" : "status"}
+                  className={"banner " + (importError ? "error" : "success")}
+                >
+                  {importError || importNotice}
+                </div>
+              )}
             </form>
           </div>
           <div className="panel">

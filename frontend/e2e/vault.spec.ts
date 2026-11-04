@@ -892,3 +892,92 @@ test("named vaults isolate passphrases, review model fields, and accept agent im
   await page.request.delete("/api/clients/" + agent.id, { headers });
   expect(failures).toEqual([]);
 });
+
+test("empty results and extraction errors stay visible beside the import controls", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Vault", exact: true }).click();
+  await page.getByRole("button", { name: "New vault", exact: true }).click();
+  await page
+    .getByLabel("Vault name", { exact: true })
+    .fill("Extraction feedback");
+  await page
+    .getByLabel("Vault passphrase", { exact: true })
+    .fill("synthetic extraction test passphrase");
+  await page
+    .getByLabel("Confirm vault passphrase", { exact: true })
+    .fill("synthetic extraction test passphrase");
+  await page.getByRole("button", { name: "Create vault", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Save your recovery key" }),
+  ).toBeVisible({ timeout: 30000 });
+  await page.getByRole("button", { name: "I saved the recovery key" }).click();
+  const panel = page.locator(".panel").filter({
+    has: page.getByRole("heading", {
+      name: "Add a confidential document",
+      exact: true,
+    }),
+  });
+  await page.getByLabel("Document file", { exact: true }).setInputFiles({
+    name: "scan.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==",
+      "base64",
+    ),
+  });
+  await page.route("**/api/vault/extract-fields", (route) =>
+    route.fulfill({
+      status: 400,
+      json: {
+        error: {
+          code: "EXTRACTION_UNAVAILABLE",
+          message:
+            "OCR requires Tesseract with English data. On macOS run 'brew install tesseract'.",
+        },
+      },
+    }),
+  );
+  await panel
+    .getByRole("button", { name: "Extract fields and review", exact: true })
+    .click();
+  await expect(panel.getByRole("alert")).toContainText(
+    "OCR requires Tesseract",
+  );
+  await expect(panel.getByRole("alert")).toBeInViewport();
+  await expect(
+    panel.getByRole("button", {
+      name: "Extract fields and review",
+      exact: true,
+    }),
+  ).toBeEnabled();
+  await page.unroute("**/api/vault/extract-fields");
+  await page.route("**/api/vault/extract-fields", (route) =>
+    route.fulfill({ json: { fields: {}, warnings: [], usage: {} } }),
+  );
+  await panel
+    .getByRole("button", { name: "Extract fields and review", exact: true })
+    .click();
+  await expect(panel.getByRole("alert")).toContainText("No fields");
+  await expect(panel.getByRole("alert")).toBeInViewport();
+  await expect(
+    panel.getByRole("button", {
+      name: "Encrypt and save document",
+      exact: true,
+    }),
+  ).toHaveCount(0);
+  await page
+    .getByLabel("Confidential fields", { exact: true })
+    .fill("passport_number=SYNTHETIC-123");
+  await page
+    .getByLabel("Extract fields with the configured model", { exact: true })
+    .uncheck();
+  await panel
+    .getByRole("button", { name: "Encrypt and save document", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "scan.png", exact: true }),
+  ).toBeVisible();
+});

@@ -141,23 +141,84 @@ def ocr(image, warnings):
             "OCR requires Tesseract with English data. On macOS run 'brew install tesseract'; "
             "on Debian/Ubuntu install tesseract-ocr and tesseract-ocr-eng.",
         )
-    with tempfile.TemporaryDirectory(prefix="mace-ocr-") as tmp:
-        # Leptonica rewrites /tmp paths on macOS using TMPDIR. Resolve macOS's
-        # /tmp symlink first so it opens this file instead of a rewritten path.
-        path = (Path(tmp) / "page.png").resolve()
-        image.save(path)
-        output = subprocess.run(
-            ["tesseract", str(path), "stdout", "tsv"], capture_output=True, timeout=90, check=True
-        )
-        rows = list(csv.DictReader(io.StringIO(output.stdout.decode()), delimiter="\t"))
+    # Pipe the image directly: writing another PNG can exceed the converter's
+    # 8 MiB file limit and depends on macOS/Leptonica temporary-path handling.
+    with io.BytesIO() as stream:
+        try:
+            image.save(stream, format="PNG")
+        except OSError:
+            raise MaceError(
+                "EXTRACTION_FAILED",
+                "OCR could not prepare this image. Export it as a standard RGB PNG or JPEG and try again.",
+                stage="ocr",
+                reason="image_encoding_failed",
+            ) from None
+        try:
+            output = subprocess.run(
+                ["tesseract", "stdin", "stdout", "-l", "eng", "tsv"],
+                input=stream.getvalue(),
+                capture_output=True,
+                timeout=90,
+                check=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or b"").lower()
+            if any(
+                marker in detail
+                for marker in (
+                    b"failed loading language",
+                    b"couldn't load any languages",
+                    b"error opening data file",
+                )
+            ):
+                raise MaceError(
+                    "EXTRACTION_UNAVAILABLE",
+                    "Tesseract could not load its English OCR language data. Check 'tesseract --list-langs', reinstall Tesseract if needed, and restart MACE.",
+                    stage="ocr",
+                    reason="language_data_unavailable",
+                ) from None
+            raise MaceError(
+                "EXTRACTION_FAILED",
+                f"OCR failed: Tesseract exited with status {exc.returncode}. Check the Tesseract installation and try a clear PNG or JPEG.",
+                stage="ocr",
+                reason="engine_failed",
+                exit_status=exc.returncode,
+            ) from None
+        except subprocess.TimeoutExpired:
+            raise MaceError(
+                "LIMIT_EXCEEDED",
+                "OCR exceeded 90 seconds for a page. Try a smaller, clearer image.",
+                stage="ocr",
+                reason="timeout",
+            ) from None
+        except OSError:
+            raise MaceError(
+                "EXTRACTION_UNAVAILABLE",
+                "Tesseract could not start. Check the OCR installation and the service PATH, then restart MACE.",
+                stage="ocr",
+                reason="engine_unavailable",
+            ) from None
+    try:
+        reader = csv.DictReader(io.StringIO(output.stdout.decode()), delimiter="\t")
+        if not reader.fieldnames or not {"conf", "text"}.issubset(reader.fieldnames):
+            raise ValueError()
+        rows = list(reader)
         words = [r for r in rows if r.get("text", "").strip()]
         if words and sum(float(r["conf"]) for r in words) / len(words) < 60:
             warnings.append("Low OCR confidence; inspect captured source before relying on it.")
         return " ".join(r["text"] for r in words)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise MaceError(
+            "EXTRACTION_FAILED",
+            "Tesseract returned invalid OCR output. Check its installation and TSV configuration.",
+            stage="ocr",
+            reason="invalid_output",
+        ) from None
 
 
 def convert(data, suffix):
     warnings = []
+    readable_text = None
     if suffix in (".docx", ".pptx", ".xlsx", ".epub"):
         check_zip(data)
     if suffix in (".txt", ".md", ".csv", ".json", ".xml"):
@@ -234,7 +295,7 @@ def convert(data, suffix):
             raise MaceError("UNSUPPORTED_FORMAT", "Encrypted PDFs are unsupported.")
         if len(reader.pages) > PDF_PAGES:
             raise MaceError("LIMIT_EXCEEDED", f"Split PDFs larger than {PDF_PAGES} pages before importing.")
-        lines, rendered = [], None
+        lines, contents, rendered = [], [], None
         for i, page in enumerate(reader.pages):
             extracted = page.extract_text() or ""
             if len(extracted.strip()) < 30:
@@ -246,7 +307,9 @@ def convert(data, suffix):
                 extracted = ocr(bitmap.to_pil(), warnings)
                 warnings.append(f"Page {i + 1} used OCR; review recognition quality.")
             lines.append(f"# Page {i + 1}\n\n{extracted}")
+            contents.append(extracted)
         text = "\n\n".join(lines)
+        readable_text = "\n".join(contents)
     elif suffix in (".png", ".jpg", ".jpeg", ".tif", ".tiff"):
         from PIL import Image, ImageSequence
 
@@ -254,17 +317,16 @@ def convert(data, suffix):
         with Image.open(io.BytesIO(data)) as img:
             if getattr(img, "n_frames", 1) > PDF_PAGES:
                 raise MaceError("LIMIT_EXCEEDED", f"Image exceeds {PDF_PAGES} frames.")
-            text = "\n\n".join(
-                f"# Frame {i + 1}\n\n{ocr(frame, warnings)}"
-                for i, frame in enumerate(ImageSequence.Iterator(img))
-            )
+            contents = [ocr(frame, warnings) for frame in ImageSequence.Iterator(img)]
+            text = "\n\n".join(f"# Frame {i + 1}\n\n{part}" for i, part in enumerate(contents))
+            readable_text = "\n".join(contents)
         warnings.append("OCR text; inspect recognition quality against the original.")
     else:
         raise MaceError(
             "UNSUPPORTED_FORMAT",
             "Unsupported file format. Use a documented text, Office, PDF, EPUB, or image format.",
         )
-    if not text.strip() or len(text.strip()) < 8:
+    if len((text if readable_text is None else readable_text).strip()) < 8:
         raise MaceError(
             "EXTRACTION_EMPTY", "No useful text was extracted. Check file readability or OCR quality."
         )
@@ -317,7 +379,8 @@ async def extract(data, filename, mime="", confidential=False):
                 "EXTRACTION_FAILED", "Converter failed or exceeded its memory/output limit."
             ) from None
         if "error" in result:
-            raise MaceError(result["error"]["code"], result["error"]["message"])
+            failure = dict(result["error"])
+            raise MaceError(failure.pop("code"), failure.pop("message"), **failure)
         return result
 
 
@@ -328,11 +391,13 @@ if __name__ == "__main__":
         result = convert(source.read_bytes(), source.suffix)
     except MaceError as exc:
         result = exc.result()
-    except Exception:
+    except Exception as exc:
         result = {
             "error": {
                 "code": "EXTRACTION_FAILED",
-                "message": "Unreadable, corrupt, or unsupported document. Check the file and installed OCR dependencies.",
+                "message": f"Document conversion failed ({type(exc).__name__}). Check the file format and installed converter dependencies.",
+                "stage": "converter",
+                "reason": type(exc).__name__,
             }
         }
     print(dumps(result))

@@ -45,6 +45,13 @@ class FieldExtractor:
                 or any(not isinstance(w, str) or len(w) > 2000 for w in warnings)
             ):
                 raise MaceError("PROVIDER_ERROR", "Model returned invalid extraction warnings.")
+            if not fields:
+                raise MaceError(
+                    "FIELDS_NOT_FOUND",
+                    "No fields were found in the document. Try a clearer scan, check the recognition warnings, or enter fields manually.",
+                    stage="model",
+                    warnings=converted["warnings"] + warnings,
+                )
             return {"fields": fields, "warnings": converted["warnings"] + warnings, "usage": usage}
         finally:
             self.active -= 1

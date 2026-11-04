@@ -104,7 +104,7 @@ Use real evidence and replace the example reference. `create_page` takes `projec
 | Images | `.png`, `.jpg`, `.jpeg`, `.tif`, `.tiff`; Tesseract OCR, including multipage TIFF |
 | Public URLs | One public HTTP(S) page or supported downloadable document per URL; no recursive crawl |
 
-OCR needs Tesseract with English language data. OCR warnings and low-confidence text should be checked against the original. Legacy `.doc`, `.xls`, and `.ppt`, email mailbox files, audio/video transcription, arbitrary ZIP archives of documents, folders, and authenticated website capture are not supported intake formats. Export or convert them to a supported format first. ZIP is reserved for project/OKF bundle import, not document extraction.
+OCR needs Tesseract with English language data. Images are streamed directly to the OCR engine; missing language data, engine failures, and empty recognition produce explicit errors. For a safe PNG/PDF installation check without private documents, run `.venv/bin/python scripts/check-ocr.py`. OCR warnings and low-confidence text should be checked against the original. Legacy `.doc`, `.xls`, and `.ppt`, email mailbox files, audio/video transcription, arbitrary ZIP archives of documents, folders, and authenticated website capture are not supported intake formats. Export or convert them to a supported format first. ZIP is reserved for project/OKF bundle import, not document extraction.
 
 URL capture accepts public addresses on ports 80/443. It blocks local/private networks, credential-bearing URLs, and redirects to private hosts. It does not use browser cookies, sign in, or render JavaScript applications. For a page you can access only in a browser, export a supported document or submit the relevant text yourself.
 

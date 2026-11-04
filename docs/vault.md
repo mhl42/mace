@@ -28,7 +28,8 @@ configured OpenAI model, using the key, model, and budgets saved in **Settings &
 agents**. It makes a billable model request. The request uses structured output,
 `store=false`, no conversation, and no tools. This disables response storage; it
 does not promise that the provider has no other retention. The original file is
-not uploaded to OpenAI by this flow. Review warnings and correct the suggested
+not uploaded to OpenAI by this flow. Progress, errors, and the number of fields found appear beside the import controls.
+Review warnings and correct the suggested
 fields before clicking **Encrypt and save document**. Nothing is added to the
 vault until that final step. Model and OCR suggestions can be wrong.
 
@@ -41,7 +42,10 @@ Line breaks in suggested values are flattened for this editor.
 
 To store a file without sending its contents to a model, turn extraction off and
 enter fields manually. Unsupported documents, missing OCR dependencies, model
-failures, or budget limits leave the file available for manual import. The
+failures, or budget limits leave the file available for manual import. Empty OCR
+and model responses with no fields report an explicit error instead of appearing
+to finish successfully. OCR streams images to Tesseract without writing another
+PNG; large scans do not hit the converter’s separate 8 MiB output-file limit. The
 extraction endpoint does not create a project, knowledge source, job, index entry,
 or audit record. It accepts at most two concurrent extractions. Conversion uses
 a private temporary directory, preferably memory-backed `/dev/shm` on Linux,

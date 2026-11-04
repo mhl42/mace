@@ -4,7 +4,7 @@ Latest local validation: Linux, 2026-11-04, using the pinned `requirements.lock`
 
 ## Automated coverage
 
-**158 backend tests and all six browser journeys passed.** Four existing OCR cases were excluded because this environment lacks Tesseract; they were not counted as passes. The backend suite covers:
+**167 backend tests and all seven browser journeys passed.** All OCR cases ran with the existing portable Tesseract runtime; no system installation was modified. The backend suite covers:
 
 - Project naming, identity, archive/unarchive, restart persistence, and isolated page/source/job/search/context retrieval.
 - Exact-byte optimistic revisions, simultaneous competing writers, current pages without stored page history, explicit page protection, idempotency, moves, relative links, and provenance preservation.
@@ -22,7 +22,7 @@ Latest local validation: Linux, 2026-11-04, using the pinned `requirements.lock`
 
 Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover direct localhost startup, named vaults, field extraction, agent imports, projects, manual create/edit/preview, search, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, a 390-pixel viewport without horizontal overflow, synthesis-model selection and persistence, preservation of previously saved model IDs, the bundled client connection guide, and the OAuth consent/callback/token/revocation journey at a 390-pixel viewport.
 
-`ruff check`, `ruff format --check`, TypeScript compilation, Vite production build, and Python wheel/sdist builds are included. The built wheel contains the UI assets; a separate installed-wheel smoke check passed for backend startup, asset serving, and the project API (historical check before pairing removal). The [OCR-fix validation run](https://github.com/mhl42/mace/actions/runs/39947552765) passed the complete suite on Ubuntu 24.04, macOS 15 Apple Silicon, and macOS 15 Intel. The four OCR fixture tests exercise the `/tmp` path case that previously failed on macOS: MACE now resolves the generated image path before passing it to Tesseract, avoiding Leptonica’s temporary-path rewriting.
+`ruff check`, `ruff format --check`, TypeScript compilation, Vite production build, and Python wheel/sdist builds are included. The built wheel contains the UI assets; a separate installed-wheel smoke check passed for backend startup, asset serving, and the project API (historical check before pairing removal). The [OCR-fix validation run](https://github.com/mhl42/mace/actions/runs/39947552765) passed the complete suite on Ubuntu 24.04, macOS 15 Apple Silicon, and macOS 15 Intel. The OCR fixtures exercise images and scanned PDFs through the real engine. OCR now streams image bytes directly to Tesseract, removing its dependence on generated image paths and their temporary-file size limit.
 
 ## Vault validation — 2026-11-04
 
@@ -74,6 +74,24 @@ Extraction tests exercise a real text PDF through the isolated converter, missin
 OCR dependency reporting (or OCR when installed), structured provider settings,
 invalid/duplicate suggestions, safe errors, and concurrency-slot cleanup. Models
 are mocked; no live confidential document or paid model request was used.
+
+## Extraction feedback and scan-size regression — 2026-11-04
+
+A deterministic 9 MiB synthetic PNG reproduced the generic converter error:
+OCR rewrote it as a temporary image under the converter's 8 MiB per-file limit.
+The regression now passes by streaming PNG bytes to Tesseract over standard input;
+the converter's output-file limit remains enforced. Synthetic PDF/PNG cases also
+check that generated page/frame headings cannot disguise empty OCR as evidence.
+Empty model responses produce `FIELDS_NOT_FOUND`. OCR engine, language-data,
+timeout, and output errors have specific safe messages without raw engine stderr
+or document paths/content. Converter failures preserve their safe diagnostic stage.
+
+A mobile Chromium regression first failed because errors were outside the scrolled
+import panel. It now checks that errors and empty-result feedback stay visible
+beside the import button, retry remains available, and manual encrypted storage
+still works after failure. The safe `scripts/check-ocr.py` command generates its
+own samples and exercises the real PNG/scanned-PDF converter without private files
+or provider calls. The reported Mac documents were not accessed or reproduced.
 
 ## Extraction matrix
 
