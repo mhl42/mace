@@ -10,9 +10,10 @@ import {
   createVault,
   MAX_FILE,
   MAX_VAULT,
-  opaqueId,
+  addDocument,
+  base64,
+  parseFields,
   readDocument,
-  seal,
   unlockVault,
   updateCatalog,
   type Entry,
@@ -24,6 +25,9 @@ type Snapshot = {
   envelope: Envelope | null;
   revision: string | null;
   damaged?: boolean;
+  id?: string;
+  name?: string;
+  vault_epoch?: number;
 };
 const IDLE_MS = 5 * 60 * 1000;
 
@@ -39,7 +43,103 @@ function download(bytes: BlobPart, filename: string) {
   URL.revokeObjectURL(url);
 }
 
+type NamedVault = { id: string; name: string };
 export function Vault() {
+  const [vaults, setVaults] = useState<NamedVault[] | null>(null);
+  const [selected, setSelected] = useState("");
+  const [editorKey, setEditorKey] = useState(0);
+  const [error, setError] = useState("");
+  async function refresh() {
+    const data = await api<{ items: NamedVault[] }>("/vaults");
+    setVaults(data.items);
+    return data.items;
+  }
+  useEffect(() => {
+    void refresh()
+      .then((items) => {
+        setSelected(items[0]?.id || "");
+        setEditorKey((k) => k + 1);
+      })
+      .catch((e) => setError(e.message));
+  }, []);
+  if (!vaults)
+    return (
+      <section className="content">
+        <h1>Vaults</h1>
+        {error ? <p role="alert">{error}</p> : <p>Loading vaults…</p>}
+      </section>
+    );
+  const name = vaults.find((v) => v.id === selected)?.name || "";
+  return (
+    <>
+      <div className="content vault-switcher">
+        <label>
+          Vault
+          <select
+            aria-label="Vault"
+            value={selected}
+            onChange={(e) => {
+              setSelected(e.target.value);
+              setEditorKey((k) => k + 1);
+            }}
+          >
+            <option value="">Create a new vault</option>
+            {vaults.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          disabled={vaults.length >= 32}
+          onClick={() => {
+            setSelected("");
+            setEditorKey((k) => k + 1);
+          }}
+        >
+          New vault
+        </button>
+      </div>
+      <VaultEditor
+        key={editorKey}
+        vaultId={selected || null}
+        name={name}
+        onCreated={(v) => {
+          setVaults((items) => [...(items || []), v]);
+          setSelected(v.id);
+        }}
+        onChanged={() => void refresh().catch((e) => setError(e.message))}
+        onDeleted={() => {
+          void refresh()
+            .then((items) => {
+              setSelected(items[0]?.id || "");
+              setEditorKey((k) => k + 1);
+            })
+            .catch((e) => setError(e.message));
+        }}
+      />
+    </>
+  );
+}
+function VaultEditor({
+  vaultId,
+  name,
+  onCreated,
+  onChanged,
+  onDeleted,
+}: {
+  vaultId: string | null;
+  name: string;
+  onCreated: (v: NamedVault) => void;
+  onChanged: () => void;
+  onDeleted: () => void;
+}) {
+  const identity = useRef(vaultId);
+  const [vaultName, setVaultName] = useState(name);
+  const [analyze, setAnalyze] = useState(true);
+  const [reviewed, setReviewed] = useState(false);
+  const [extractionWarnings, setExtractionWarnings] = useState<string[]>([]);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [requests, setRequests] = useState<Requests>({ epoch: 0, items: [] });
@@ -74,6 +174,9 @@ export function Vault() {
   );
   const uploadTooLarge = !!file && file.size > maxUpload;
   const sharingTooLarge = !!file && file.size > maxAgentFile;
+  const backupStem =
+    "mace-vault-" +
+    (name || vaultName || "vault").replace(/[^a-zA-Z0-9_-]+/g, "-");
   const fileWarning = uploadTooLarge
     ? `This file exceeds the ${maxUpload / 1024 / 1024} MiB storage limit and cannot be added. Choose a smaller file.`
     : sharingTooLarge
@@ -81,6 +184,7 @@ export function Vault() {
       : "";
 
   function lock() {
+    const hadSession = !!session.current;
     lastActivity.current = Date.now();
     generation.current++;
     abort.current.abort();
@@ -97,6 +201,8 @@ export function Vault() {
     setTags("");
     setFieldText("");
     setFile(null);
+    setReviewed(false);
+    setExtractionWarnings([]);
     setBackup(null);
     setReplace(false);
     setDeleting(null);
@@ -107,11 +213,11 @@ export function Vault() {
     if (backupInput.current) backupInput.current.value = "";
     const requestId = activeDelivery.current;
     activeDelivery.current = null;
-    void api(
-      "/vault/lock",
-      "POST",
-      requestId ? { request_id: requestId } : undefined,
-    ).catch(() => {});
+    if (identity.current && (hadSession || requestId))
+      void api("/vault/lock", "POST", {
+        vault_id: identity.current,
+        ...(requestId ? { request_id: requestId } : {}),
+      }).catch(() => {});
   }
   useEffect(() => {
     let cancelled = false;
@@ -123,7 +229,11 @@ export function Vault() {
         /* Other authenticated API actions report connection errors. */
       }
     }
-    void api<Snapshot>("/vault")
+    void (
+      identity.current
+        ? api<Snapshot>("/vaults/" + identity.current)
+        : Promise.resolve({ envelope: null, revision: null } as Snapshot)
+    )
       .then((s) => {
         if (!cancelled) setSnapshot(s);
       })
@@ -177,7 +287,11 @@ export function Vault() {
   function activate(value: Session) {
     session.current = value;
     setEntries(value.entries);
-    setSnapshot({ envelope: value.envelope, revision: value.revision });
+    setSnapshot({
+      envelope: value.envelope,
+      revision: value.revision,
+      vault_epoch: value.vaultEpoch,
+    });
     setSecret("");
     setConfirm("");
     lastActivity.current = Date.now();
@@ -186,18 +300,40 @@ export function Vault() {
     if (JSON.stringify(value.envelope).length > MAX_VAULT)
       throw new Error("Vault capacity is 64 MiB of encrypted data.");
     check();
-    const result = await api<{ revision: string }>("/vault", "PUT", {
-      envelope: value.envelope,
-      expected_revision: value.revision,
-    });
-    check();
-    activate({ ...value, revision: result.revision });
+    if (identity.current) {
+      const result = await api<{ revision: string; vault_epoch: number }>(
+        "/vaults/" + identity.current,
+        "PUT",
+        { envelope: value.envelope, expected_revision: value.revision },
+      );
+      check();
+      activate({
+        ...value,
+        revision: result.revision,
+        vaultId: identity.current,
+        vaultEpoch: result.vault_epoch,
+      });
+    } else {
+      const result = await api<Snapshot>("/vaults", "POST", {
+        name: vaultName,
+        envelope: value.envelope,
+      });
+      check();
+      identity.current = result.id!;
+      activate({
+        ...value,
+        revision: result.revision,
+        vaultId: result.id,
+        vaultEpoch: result.vault_epoch,
+      });
+      onCreated({ id: result.id!, name: result.name! });
+    }
   }
   async function unlock(check: () => void) {
-    const current = await api<Snapshot>("/vault");
+    const current = await api<Snapshot>("/vaults/" + identity.current);
     check();
     if (!current.envelope)
-      throw new Error("No vault found. Reload to create one.");
+      throw new Error("No readable vault found. Restore a backup.");
     const value = await unlockVault(
       current.envelope,
       secret,
@@ -205,8 +341,45 @@ export function Vault() {
       abort.current.signal,
     );
     check();
-    activate({ ...value, revision: current.revision });
+    activate({
+      ...value,
+      revision: current.revision,
+      vaultId: identity.current!,
+      vaultEpoch: current.vault_epoch,
+    });
   }
+  async function extractFields(check: () => void) {
+    if (!file) throw new Error("Choose a document.");
+    const manual = parseFields(fieldText);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    try {
+      check();
+      const result = await api<{
+        fields: Record<string, string>;
+        warnings: string[];
+      }>(
+        "/vault/extract-fields",
+        "POST",
+        { filename: file.name, data_base64: base64(bytes) },
+        abort.current.signal,
+      );
+      check();
+      const fields = { ...result.fields, ...manual };
+      setFieldText(
+        Object.entries(fields)
+          .map(([k, v]) => `${k}=${v.replace(/[\r\n]+/g, " ")}`)
+          .join("\n"),
+      );
+      setExtractionWarnings(result.warnings);
+      setReviewed(true);
+      setNotice(
+        "Review the suggested fields, correct any mistakes, then encrypt and save.",
+      );
+    } finally {
+      bytes.fill(0);
+    }
+  }
+
   async function upload(check: () => void) {
     const value = session.current;
     if (!value || !file) throw new Error("Choose a document.");
@@ -216,61 +389,26 @@ export function Vault() {
       );
     if (value.entries.length >= 200)
       throw new Error("A vault holds at most 200 documents.");
-    const fields = Object.fromEntries(
-      fieldText
-        .split("\n")
-        .filter((l) => l.trim())
-        .map((line) => {
-          const split = line.indexOf("=");
-          if (split < 1)
-            throw new Error("Write fields as name=value, one per line.");
-          return [line.slice(0, split).trim(), line.slice(split + 1).trim()];
-        }),
-    );
-    if (
-      Object.keys(fields).length > 20 ||
-      Object.entries(fields).some(
-        ([k, v]) => !k || k.length > 100 || v.length > 4096,
-      )
-    )
-      throw new Error(
-        "Use up to 20 fields, with names up to 100 characters and values up to 4096 characters.",
-      );
-    const id = opaqueId();
+    const fields = parseFields(fieldText);
     const bytes = new Uint8Array(await file.arrayBuffer());
     try {
-      const encrypted = await seal(
-        value.key,
-        value.envelope,
-        `document:${id}`,
-        bytes,
-      );
-      check();
-      const entry: Entry = {
-        id,
-        title: title.trim() || file.name,
-        filename: file.name,
-        tags,
-        size: file.size,
-        fields,
-      };
       await save(
-        await updateCatalog(value, [...value.entries, entry], {
-          ...value.envelope.documents,
-          [id]: encrypted,
-        }),
+        await addDocument(value, bytes, file.name, title, tags, fields, check),
         check,
       );
       setFile(null);
       setTitle("");
       setTags("");
       setFieldText("");
+      setReviewed(false);
+      setExtractionWarnings([]);
       if (fileInput.current) fileInput.current.value = "";
       setNotice("Document encrypted and saved.");
     } finally {
       bytes.fill(0);
     }
   }
+
   async function restore(check: () => void) {
     if (!backup || backup.size > MAX_VAULT)
       throw new Error("Choose an encrypted MACE vault backup up to 64 MiB.");
@@ -295,7 +433,15 @@ export function Vault() {
       }
     }
     check();
-    await save({ ...value, revision: snapshot?.revision || null }, check);
+    await save(
+      {
+        ...value,
+        vaultId: identity.current || undefined,
+        vaultEpoch: snapshot?.vault_epoch,
+        revision: snapshot?.revision || null,
+      },
+      check,
+    );
     setBackup(null);
     setReplace(false);
     setNotice("Encrypted backup verified and restored.");
@@ -344,7 +490,7 @@ export function Vault() {
       <div className="page-heading">
         <div>
           <p className="eyebrow">CONFIDENTIAL DOCUMENTS</p>
-          <h1>Vault</h1>
+          <h1>{name || "New vault"}</h1>
           <p>Encrypted documents, unlocked only in this browser.</p>
         </div>
         {entries && <button onClick={lock}>Lock vault</button>}
@@ -401,6 +547,17 @@ export function Vault() {
                 });
               }}
             >
+              {!snapshot.envelope && !identity.current && (
+                <label>
+                  Vault name
+                  <input
+                    required
+                    maxLength={100}
+                    value={vaultName}
+                    onChange={(e) => setVaultName(e.target.value)}
+                  />
+                </label>
+              )}
               {snapshot.envelope && (
                 <label className="vault-check">
                   <input
@@ -466,7 +623,7 @@ export function Vault() {
               <div className="vault-actions">
                 <button
                   onClick={() =>
-                    download(recoveryKey, "mace-vault-recovery-key.txt")
+                    download(recoveryKey, backupStem + "-recovery-key.txt")
                   }
                 >
                   Download recovery key
@@ -482,7 +639,7 @@ export function Vault() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void run(upload);
+                void run(analyze && !reviewed ? extractFields : upload);
               }}
             >
               <label>
@@ -494,7 +651,13 @@ export function Vault() {
                   aria-describedby={
                     fileWarning ? "vault-file-warning" : undefined
                   }
-                  onChange={(e) => setFile(e.target.files?.[0] || null)}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setFile(e.target.files?.[0] || null);
+                    setReviewed(false);
+                    setExtractionWarnings([]);
+                    setFieldText("");
+                  }}
                 />
               </label>
               {fileWarning && (
@@ -506,6 +669,25 @@ export function Vault() {
                   {fileWarning}
                 </p>
               )}
+              <label className="vault-check">
+                <input
+                  type="checkbox"
+                  checked={analyze}
+                  disabled={busy}
+                  onChange={(e) => setAnalyze(e.target.checked)}
+                />
+                Extract fields with the configured model
+              </label>
+              <p className="muted">
+                Extraction reads PDF text or uses local OCR, then sends the text
+                to your configured OpenAI model. Review suggestions before
+                saving. Turn this off to enter fields yourself.
+              </p>
+              {extractionWarnings.map((w, i) => (
+                <p key={i} role="status">
+                  {w}
+                </p>
+              ))}
               <label>
                 Document title
                 <input
@@ -525,6 +707,8 @@ export function Vault() {
               <label>
                 Confidential fields
                 <textarea
+                  aria-label="Confidential fields"
+                  disabled={busy}
                   placeholder={"name=Jane Doe\nexpiry_date=2030-01-01"}
                   value={fieldText}
                   onChange={(e) => setFieldText(e.target.value)}
@@ -538,7 +722,9 @@ export function Vault() {
                 64 MiB encrypted.
               </p>
               <button className="primary" disabled={busy || uploadTooLarge}>
-                Encrypt and save document
+                {analyze && !reviewed
+                  ? "Extract fields and review"
+                  : "Encrypt and save document"}
               </button>
             </form>
           </div>
@@ -711,6 +897,68 @@ export function Vault() {
           </details>
         </>
       )}
+      {snapshot?.revision && (
+        <details className="panel">
+          <summary>Manage vault</summary>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void run(async (check) => {
+                const result = await api<Snapshot>(
+                  "/vaults/" + identity.current,
+                  "PATCH",
+                  { name: vaultName, expected_revision: snapshot.revision },
+                );
+                check();
+                setSnapshot(result);
+                if (session.current)
+                  session.current = {
+                    ...session.current,
+                    revision: result.revision,
+                    vaultEpoch: result.vault_epoch,
+                  };
+                onChanged();
+              });
+            }}
+          >
+            <label>
+              Vault name
+              <input
+                required
+                maxLength={100}
+                value={vaultName}
+                onChange={(e) => setVaultName(e.target.value)}
+              />
+            </label>
+            <button disabled={busy}>Rename vault</button>
+          </form>
+          {entries && (
+            <button
+              disabled={busy}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    `Delete the vault “${name}” and all its documents? Existing backups retain their copies.`,
+                  )
+                )
+                  void run(async (check) => {
+                    await api(
+                      "/vaults/" +
+                        identity.current +
+                        "?expected_revision=" +
+                        snapshot.revision,
+                      "DELETE",
+                    );
+                    check();
+                    onDeleted();
+                  });
+              }}
+            >
+              Delete vault
+            </button>
+          )}
+        </details>
+      )}
       {snapshot && (
         <details className="panel">
           <summary>Encrypted backup and restore</summary>
@@ -724,7 +972,7 @@ export function Vault() {
               onClick={() =>
                 download(
                   JSON.stringify(snapshot.envelope),
-                  "mace-vault.encrypted.json",
+                  backupStem + ".encrypted.json",
                 )
               }
             >
@@ -796,79 +1044,92 @@ export function Vault() {
             request_vault_access.
           </p>
         )}
-        {requests.items.map((request) => {
-          const entry = entries?.find((e) => e.id === selected[request.id]);
-          return (
-            <article className="vault-entry" key={request.id}>
-              <h3>{request.client_label}</h3>
-              <small>Connection: {request.client_id}</small>
-              <p>Agent-stated purpose: {request.purpose}</p>
-              <p>
-                {request.mode === "document"
-                  ? `Requests the entire document (up to ${maxAgentFile / 1024 / 1024} MiB).`
-                  : `Requests fields: ${request.fields.join(", ")}`}
-              </p>
-              {entries ? (
-                <>
-                  <label>
-                    Document to share
-                    <select
-                      value={selected[request.id] || ""}
-                      onChange={(e) =>
-                        setSelected({
-                          ...selected,
-                          [request.id]: e.target.value,
-                        })
-                      }
-                    >
-                      <option value="">Choose a document</option>
-                      {entries.map((entry) => (
-                        <option value={entry.id} key={entry.id}>
-                          {entry.title}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {entry && request.mode === "fields" && (
-                    <dl>
-                      {request.fields.map((f) => (
-                        <div key={f}>
-                          <dt>{f}</dt>
-                          <dd>
-                            {Object.hasOwn(entry.fields, f)
-                              ? entry.fields[f]
-                              : "Field unavailable"}
-                          </dd>
-                        </div>
-                      ))}
-                    </dl>
-                  )}
-                  <button
-                    className="primary"
-                    disabled={busy || !entry}
-                    onClick={() =>
-                      void run((check) => decide(request, true, check))
-                    }
-                  >
-                    {request.mode === "fields"
-                      ? "Share requested fields once"
-                      : "Share entire document once"}
-                  </button>
-                </>
-              ) : (
-                <p>Unlock the vault to review and approve.</p>
-              )}
-              <button
-                disabled={busy}
-                onClick={() =>
-                  void run((check) => decide(request, false, check))
-                }
-              >
-                Deny request
-              </button>
-            </article>
-          );
-        })}
+        {requests.items
+          .filter((r) => !r.vault_id || r.vault_id === identity.current)
+          .map((request) => {
+            const entry = entries?.find((e) => e.id === selected[request.id]);
+            return (
+              <article className="vault-entry" key={request.id}>
+                <h3>{request.client_label}</h3>
+                <small>Connection: {request.client_id}</small>
+                <p>Agent-stated purpose: {request.purpose}</p>
+                {request.mode === "import" ? (
+                  <p>
+                    <a href={"/?vault_request=" + request.id}>
+                      Review document import
+                    </a>
+                  </p>
+                ) : (
+                  <>
+                    <p>
+                      {request.mode === "document"
+                        ? `Requests the entire document (up to ${maxAgentFile / 1024 / 1024} MiB).`
+                        : `Requests fields: ${request.fields.join(", ")}`}
+                    </p>
+                    {entries ? (
+                      <>
+                        <label>
+                          Document to share
+                          <select
+                            aria-label="Document to share"
+                            value={selected[request.id] || ""}
+                            onChange={(e) =>
+                              setSelected({
+                                ...selected,
+                                [request.id]: e.target.value,
+                              })
+                            }
+                          >
+                            <option value="">Choose a document</option>
+                            {entries.map((entry) => (
+                              <option value={entry.id} key={entry.id}>
+                                {entry.title}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        {entry && request.mode === "fields" && (
+                          <dl>
+                            {request.fields.map((f) => (
+                              <div key={f}>
+                                <dt>{f}</dt>
+                                <dd>
+                                  {Object.hasOwn(entry.fields, f)
+                                    ? entry.fields[f]
+                                    : "Field unavailable"}
+                                </dd>
+                              </div>
+                            ))}
+                          </dl>
+                        )}
+                        <button
+                          className="primary"
+                          disabled={busy || !entry}
+                          onClick={() =>
+                            void run((check) => decide(request, true, check))
+                          }
+                        >
+                          {request.mode === "fields"
+                            ? "Share requested fields once"
+                            : "Share entire document once"}
+                        </button>
+                      </>
+                    ) : (
+                      <p>Unlock the vault to review and approve.</p>
+                    )}
+                  </>
+                )}
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    void run((check) => decide(request, false, check))
+                  }
+                >
+                  Deny request
+                </button>
+              </article>
+            );
+          })}
       </div>
     </section>
   );

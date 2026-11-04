@@ -118,7 +118,7 @@ def main():
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     installer = install_macos if sys.platform == "darwin" else install_linux
     installer(executable, data_dir, args.start)
-    print(f'Pair your browser using: "{executable}" pair --data-dir "{data_dir}"')
+    print("Open http://127.0.0.1:7820 in your browser. No pairing is required.")
 
 
 if __name__ == "__main__":

@@ -53,11 +53,11 @@ MACE runs as a local Python service with a browser interface on Intel and Apple 
    .venv/bin/mace serve
    ```
 
-   Open [http://127.0.0.1:7820](http://127.0.0.1:7820) and enter the pairing code printed in Terminal. Leave that terminal running; Ctrl-C stops MACE. Reading, manual editing, search, and export work without an API key. To synthesize imported sources, enter your OpenAI key and choose a model from the dropdown under **Settings & agents**. Save settings before testing the connection. The connection test makes a small billable request.
+   Open [http://127.0.0.1:7820](http://127.0.0.1:7820) to open the workspace directly, without pairing. Leave that terminal running; Ctrl-C stops MACE. Reading, manual editing, search, and export work without an API key. To synthesize imported sources, enter your OpenAI key and choose a model from the dropdown under **Settings & agents**. Save settings before testing the connection. The connection test makes a small billable request.
 
-## Data and pairing
+## Data and local access
 
-Pair each browser profile once using the same site address (for example `http://127.0.0.1:7820`). MACE remembers that browser across service restarts and renews its one-year session when the workspace opens. **Disconnect this browser** in Settings forgets it; clearing cookies or a year of inactivity requires pairing again. After upgrading from the old in-memory session implementation, pair once more. OAuth approval for new agents remains explicit.
+The localhost workspace opens directly in each browser profile. Same-origin local sessions protect browser mutations, while OAuth approval for agents and unlocking/consent for vault contents remain explicit. **Reset browser session** clears the current cookie and opens a fresh local session.
 
 The default data directory is `~/Library/Application Support/MACE`. If `XDG_DATA_HOME` is set, MACE instead uses `$XDG_DATA_HOME/mace`. Keep data outside the repository, and always quote paths containing spaces:
 
@@ -65,13 +65,7 @@ The default data directory is `~/Library/Application Support/MACE`. If `XDG_DATA
 .venv/bin/mace serve --data-dir "$HOME/Library/Application Support/MACE"
 ```
 
-For a new pairing code, run this in a second terminal from the repository directory:
-
-```bash
-.venv/bin/mace pair
-```
-
-Use the same `--data-dir` on `serve`, `pair`, and the service installer if you choose a custom location. Existing data in `~/.local/share/mace` can still be used by explicitly passing that directory. Do not run two MACE processes against the same data directory. To back up, stop MACE and copy the entire directory, including SQLite and settings; keep this backup private.
+Use the same `--data-dir` for the foreground server and service installer if you choose a custom location. Existing data in `~/.local/share/mace` can still be used by explicitly passing that directory. Do not run two MACE processes against the same data directory. To back up, stop MACE and copy the entire directory, including SQLite and settings; keep this backup private.
 
 ## Background service (optional)
 
@@ -79,7 +73,6 @@ Keep the repository and `.venv` at a stable location. Stop the foreground server
 
 ```bash
 .venv/bin/python scripts/install-user-service.py --start
-.venv/bin/mace pair
 launchctl print "gui/$(id -u)/local.mace"
 ```
 
@@ -118,7 +111,6 @@ rm "$HOME/Library/LaunchAgents/local.mace.plist"
 - **OCR unavailable:** check `command -v tesseract` and `tesseract --list-langs`; `eng` must be present. If using a nonstandard installation, add its binary directory to the LaunchAgent PATH and reload it.
 - **Extraction isolation unavailable:** macOS extraction requires `/usr/bin/sandbox-exec`. It denies network access to converters and their children. If the OS removes it or disallows its use, extraction fails rather than running without isolation. Other workspace features remain available.
 - **Large document failures:** split documents before importing. CPU, elapsed-time, output, page, and input-size limits apply on both platforms. Unlike Linux, macOS does not have an enforced 1.5-GiB address-space limit here.
-- **Unix socket path too long:** choose a shorter `--data-dir`, such as `"$HOME/.mace-data"`. The service's local pairing socket must fit macOS's Unix socket path limit.
 
 To run development checks from the repository directory:
 

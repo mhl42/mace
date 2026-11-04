@@ -59,16 +59,15 @@ After updating MACE, rebuild the frontend and restart the foreground process or
 configured user service so both the browser assets and MCP server use the new
 code. See the background-service instructions below and the [macOS restart guide](docs/macos-setup.md#background-service-optional).
 
-Open [the local workspace](http://127.0.0.1:7820). Enter the short-lived pairing code printed by the service. Reading, searching, writing, and exporting work without an OpenAI key. Configure an OpenAI key and choose a synthesis model from the dropdown in **Settings & agents** to synthesize sources. Save settings, then test the saved connection to confirm model access. The connection test makes a small billable API request.
+Open [the local workspace](http://127.0.0.1:7820). It opens directly without browser pairing. Reading, searching, writing, and exporting work without an OpenAI key. Configure an OpenAI key and choose a synthesis model from the dropdown in **Settings & agents** to synthesize sources. Save settings, then test the saved connection to confirm model access. The connection test makes a small billable API request.
 
 Default data directory: `~/Library/Application Support/MACE` on macOS and `~/.local/share/mace` on Linux. Setting `$XDG_DATA_HOME` selects `$XDG_DATA_HOME/mace` on either platform. Override it with `--data-dir /absolute/path`. MACE refuses a public bind address and refuses runtime data inside a Git repository. One process may own a data directory.
 
 ```bash
 .venv/bin/mace serve --host 127.0.0.1 --port 7820 --data-dir /path/to/mace-data
-.venv/bin/mace pair --data-dir /path/to/mace-data
 ```
 
-Pairing codes expire after ten minutes and work once. The browser stays paired across MACE restarts. Its one-year session is renewed whenever the workspace opens; **Disconnect this browser** in Settings forgets it immediately. Clearing cookies, using a different browser profile or site address, or leaving it unused for a year requires pairing again. After upgrading from an older build with in-memory sessions, pair once more to create the remembered session. `mace pair` obtains a fresh code over an owner-only local Unix socket.
+Local browser sessions are established automatically and keep mutations protected by CSRF checks. Host, Origin, and Fetch Metadata checks reject foreign browser requests. **Reset browser session** clears the current session and opens a fresh one. This is a single-owner localhost service: access assumes a trusted local OS account and browser. Agent connections still require OAuth approval or a client token; every vault disclosure still requires unlocking and explicit consent.
 
 ## Persistent background service
 
@@ -76,12 +75,11 @@ After building and installing into a persistent virtual environment, stop any fo
 
 ```bash
 .venv/bin/python scripts/install-user-service.py --start
-.venv/bin/mace pair
 ```
 
 On macOS, the installer writes `~/Library/LaunchAgents/local.mace.plist` and starts MACE at login. Check it with `launchctl print "gui/$(id -u)/local.mace"`. The service stops at logout; see the [macOS guide](docs/macos-setup.md#background-service-optional) for logs, restart, and uninstall commands.
 
-On Linux, the installer writes a user systemd unit with restart-on-failure, owner-only file creation, and a writable data directory. It does not require an open terminal. User services normally stop after logout; enable user lingering through your system administrator if the service must survive logout or start before login. For a custom data location, pass the same `--data-dir` to both commands. Check status with `systemctl --user status mace`; stop with `systemctl --user stop mace`.
+On Linux, the installer writes a user systemd unit with restart-on-failure, owner-only file creation, and a writable data directory. It does not require an open terminal. User services normally stop after logout; enable user lingering through your system administrator if the service must survive logout or start before login. For a custom data location, pass the same `--data-dir` to the service installer and foreground server. Check status with `systemctl --user status mace`; stop with `systemctl --user stop mace`.
 
 ## Connect agents
 
@@ -111,27 +109,36 @@ Context uses **byte-v1**, an offline deterministic tokenizer with one token per 
 
 Limits for knowledge ingestion can be overridden before startup with `MACE_MAX_INPUT_MIB`, `MACE_BATCH_ITEMS`, `MACE_PDF_PAGES`, `MACE_FETCH_SECONDS`, `MACE_REDIRECTS`, `MACE_EXTRACT_SECONDS`, and `MACE_SOURCE_TOKENS`. Defaults are 50, 20, 200, 60, 5, 300, and 100000 respectively. Values are bounded and validated at startup. Browser upload hints and server checks use the configured values. For persistent configuration, use a systemd user-unit environment override on Linux or the LaunchAgent’s `EnvironmentVariables` dictionary on macOS, then restart the service.
 
-## Confidential document vault
+## Confidential document vaults
 
-For passports, certificates, and confidential files, use the separate **Vault**.
-Files and metadata are encrypted in the browser with an independent passphrase
-and recovery key. Store up to **20 MiB per document**, with a maximum of 200
-documents and 64 MiB of encrypted vault data. Oversized uploads show a warning
-before encryption. Vault operations do not use MACE's OpenAI key.
+For passports, certificates, and confidential files, use **Vault**. Create up to
+32 named vaults, each with its own passphrase, recovery key, and encrypted files
+and metadata. Existing single vaults appear as **Personal**. Each vault supports
+**20 MiB per document**, 200 documents, and 64 MiB of encrypted data. Oversized
+files warn immediately. Vault names remain visible while locked.
 
-Agents call `request_vault_access` and receive an `approval_url` to open or show
-as a link. The focused page pairs the browser if needed, asks for the vault
-passphrase, and lets you select a document and explicitly approve selected fields
-or the entire file. Pairing and unlocking alone do not grant access. Passphrases
-and recovery keys stay in the browser. The page clears its unlocked state after
-the decision; the agent uses `collect_vault_response` to retrieve approved data
-once, within at most 60 seconds. Requests expire after five minutes. Delivery
-failures return specific MCP errors, including size, decryption, and expiry errors.
+Imports can read PDF text or use local OCR and ask the configured OpenAI model
+for fields such as passport number, name, and expiry date. Review and edit the
+suggestions before encryption and saving. This optional, billable step sends
+extracted document text through MACE's API to OpenAI. Turn extraction off for
+manual fields and storage without a model call. Ordinary vault encryption and
+unlocking need no OpenAI key.
 
-The vault is separate from wiki indexing, ingestion, and project exports. Download
-its encrypted backup separately, or include it in an operational data-directory
-backup. See the [vault guide and security boundaries](docs/vault.md) for recovery,
-limits, approval examples, and what happens after data is shared with an agent.
+Agents call `request_vault_access`, optionally with a known `vault_name`, and
+receive an `approval_url`. The page opens directly on localhost, asks for the
+selected vault's passphrase, and requires explicit consent to share fields or a
+file. Unlock secrets stay in the browser. `collect_vault_response` collects the
+approved data once, within at most 60 seconds; requests expire after five minutes.
+Specific MCP errors report failed deliveries.
+
+A writable agent can also call `request_vault_import` with the file and fields it
+has extracted itself. The browser reviews and encrypts the import into a chosen
+vault; MACE makes no additional model call. The agent receives an import receipt.
+
+Vault documents stay separate from wiki jobs, indexing, context, and project
+exports. Back up each vault separately, or include them all in an operational
+data-directory backup. See the [vault guide](docs/vault.md) for import examples,
+recovery, limits, and security boundaries.
 
 ## Backups and portability
 

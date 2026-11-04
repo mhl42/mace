@@ -976,6 +976,21 @@ code {
 .vault {
   max-width: 1060px;
 }
+.vault-switcher {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  padding-bottom: 0;
+  flex-wrap: wrap;
+}
+.vault-switcher label {
+  min-width: 180px;
+  max-width: 100%;
+  flex: 1;
+}
+.vault-switcher select {
+  width: 100%;
+}
 .vault form {
   display: grid;
   gap: 14px;

@@ -3,12 +3,18 @@ import { api } from "./api";
 import { sendVaultDecision, type Approval } from "./vault-access";
 import {
   unlockVault,
+  parseFields,
   type Entry,
   type Envelope,
   type Session,
 } from "./vault-crypto";
 
 export function VaultApproval({ requestId }: { requestId: string }) {
+  const [vaults, setVaults] = useState<{ id: string; name: string }[]>([]);
+  const [vaultId, setVaultId] = useState("");
+  const loaded = useRef(false);
+  const [importFields, setImportFields] = useState("");
+  const importInitialized = useRef(false);
   const [request, setRequest] = useState<Approval | null>(null);
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [selected, setSelected] = useState("");
@@ -32,6 +38,8 @@ export function VaultApproval({ requestId }: { requestId: string }) {
     session.current = null;
     setEntries(null);
     setSelected("");
+    setImportFields("");
+    importInitialized.current = false;
     setSecret("");
     setBusy(false);
     activity.current = Date.now();
@@ -49,7 +57,16 @@ export function VaultApproval({ requestId }: { requestId: string }) {
       }).catch(() => {});
   }
   function show(info: Approval) {
-    setRequest(info);
+    const { import_preview: preview, ...safe } = info;
+    setRequest(info.status === "pending" ? info : safe);
+    if (preview && info.status === "pending" && !importInitialized.current) {
+      setImportFields(
+        Object.entries(preview.fields)
+          .map(([k, v]) => `${k}=${v.replace(/[\r\n]+/g, " ")}`)
+          .join("\n"),
+      );
+      importInitialized.current = true;
+    }
     if (info.status !== "pending") {
       terminal.current = true;
       active.current = false;
@@ -63,7 +80,18 @@ export function VaultApproval({ requestId }: { requestId: string }) {
       if (terminal.current) return;
       try {
         const info = await api<Approval>(path);
-        if (!cancelled && !terminal.current) show(info);
+        if (!cancelled && !terminal.current) {
+          if (!loaded.current) {
+            const all = await api<{ items: { id: string; name: string }[] }>(
+              "/vaults",
+            );
+            if (cancelled) return;
+            setVaults(all.items);
+            setVaultId(info.vault_id || all.items[0]?.id || "");
+            loaded.current = true;
+          }
+          show(info);
+        }
       } catch (e) {
         if (!cancelled && !terminal.current) {
           lock();
@@ -119,7 +147,9 @@ export function VaultApproval({ requestId }: { requestId: string }) {
       const snapshot = await api<{
         envelope: Envelope | null;
         damaged?: boolean;
-      }>("/vault");
+        revision: string;
+        vault_epoch: number;
+      }>("/vaults/" + vaultId);
       check();
       if (!snapshot.envelope || snapshot.damaged)
         throw new Error(
@@ -132,7 +162,12 @@ export function VaultApproval({ requestId }: { requestId: string }) {
         signal,
       );
       check();
-      session.current = value;
+      session.current = {
+        ...value,
+        revision: snapshot.revision,
+        vaultId,
+        vaultEpoch: snapshot.vault_epoch,
+      };
       setEntries(value.entries);
       activity.current = Date.now();
     } catch (e) {
@@ -163,6 +198,9 @@ export function VaultApproval({ requestId }: { requestId: string }) {
         epoch: request.epoch,
         maxFile: request.limits.max_document_bytes,
         check,
+        ...(allow && request.mode === "import"
+          ? { importFields: parseFields(importFields) }
+          : {}),
       });
       check();
       show({ ...request, status: allow ? "approved" : "denied" });
@@ -201,32 +239,46 @@ export function VaultApproval({ requestId }: { requestId: string }) {
           width="180"
           height="45"
         />
-        <p className="eyebrow">CONFIDENTIAL DOCUMENT REQUEST</p>
+        <p className="eyebrow">
+          CONFIDENTIAL DOCUMENT{" "}
+          {request?.mode === "import" ? "IMPORT" : "REQUEST"}
+        </p>
         <h1 id="vault-approval-title">
           {unavailable
             ? "Approval unavailable"
             : request?.status === "approved"
-              ? "Vault access approved"
+              ? request.mode === "import"
+                ? "Document imported"
+                : "Vault access approved"
               : request?.status === "denied"
                 ? "Vault request denied"
                 : request?.status === "failed"
                   ? "Vault delivery failed"
-                  : "Approve vault access?"}
+                  : request?.mode === "import"
+                    ? "Approve document import?"
+                    : "Approve vault access?"}
         </h1>
         {!request && !unavailable && <p>Loading approval request…</p>}
         {request && (
           <>
             <p>
               <strong>{request.client_label}</strong> requests{" "}
-              {request.mode === "document"
-                ? "an entire confidential document"
-                : "selected confidential fields"}
+              {request.mode === "import"
+                ? "to import a confidential document"
+                : request.mode === "document"
+                  ? "an entire confidential document"
+                  : "selected confidential fields"}
               .
             </p>
             <p className="muted small">
               Connection: <code className="endpoint">{request.client_id}</code>
             </p>
             <p>Agent-stated purpose: {request.purpose}</p>
+            {request.vault_name && (
+              <p>
+                Requested vault: <strong>{request.vault_name}</strong>
+              </p>
+            )}
             {request.mode === "fields" && (
               <p>Requested fields: {request.fields.join(", ")}</p>
             )}
@@ -239,6 +291,46 @@ export function VaultApproval({ requestId }: { requestId: string }) {
         )}
         {pending && (
           <>
+            <label>
+              Vault
+              <select
+                aria-label="Vault"
+                value={vaultId}
+                disabled={busy || !!request.vault_id}
+                onChange={(e) => {
+                  lock();
+                  setVaultId(e.target.value);
+                }}
+              >
+                <option value="">Choose a vault</option>
+                {vaults
+                  .filter((v) => !request.vault_id || v.id === request.vault_id)
+                  .map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {!vaults.length && (
+              <p>
+                Create a vault in the workspace before approving this request.
+              </p>
+            )}
+            {request.import_preview && (
+              <div>
+                <h2>Review import</h2>
+                <p>
+                  {request.import_preview.title} ·{" "}
+                  {request.import_preview.filename} ·{" "}
+                  {Math.ceil(request.import_preview.size / 1024)} KiB
+                </p>
+                <p>
+                  The agent supplied these fields. Review and correct them
+                  before saving.
+                </p>
+              </div>
+            )}
             <p className="muted small">
               Approval expires in {request.expires_in} seconds. Shared
               information may enter the agent’s context and logs.
@@ -278,60 +370,85 @@ export function VaultApproval({ requestId }: { requestId: string }) {
                     onChange={(e) => setSecret(e.target.value)}
                   />
                 </label>
-                <button className="primary" disabled={busy}>
+                <button className="primary" disabled={busy || !vaultId}>
                   Unlock vault
                 </button>
               </form>
             ) : (
               <>
-                <label>
-                  Document to share
-                  <select
-                    value={selected}
-                    onChange={(e) => setSelected(e.target.value)}
-                    disabled={busy}
-                  >
-                    <option value="">Choose a document</option>
-                    {entries.map((e) => (
-                      <option key={e.id} value={e.id}>
-                        {e.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {entries.length === 0 && (
-                  <p>No documents are stored in this vault.</p>
+                {request.mode === "import" ? (
+                  <>
+                    <label>
+                      Suggested confidential fields
+                      <textarea
+                        aria-label="Suggested confidential fields"
+                        value={importFields}
+                        onChange={(e) => setImportFields(e.target.value)}
+                        rows={6}
+                        disabled={busy}
+                      />
+                    </label>
+                    <button
+                      className="primary"
+                      disabled={busy}
+                      onClick={() => void decide(true)}
+                    >
+                      Encrypt and save to vault
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <label>
+                      Document to share
+                      <select
+                        aria-label="Document to share"
+                        value={selected}
+                        onChange={(e) => setSelected(e.target.value)}
+                        disabled={busy}
+                      >
+                        <option value="">Choose a document</option>
+                        {entries.map((e) => (
+                          <option key={e.id} value={e.id}>
+                            {e.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {entries.length === 0 && (
+                      <p>No documents are stored in this vault.</p>
+                    )}
+                    {entry && request.mode === "fields" && (
+                      <dl>
+                        {request.fields.map((f) => (
+                          <div key={f}>
+                            <dt>{f}</dt>
+                            <dd>
+                              {Object.hasOwn(entry.fields, f)
+                                ? entry.fields[f]
+                                : "Field unavailable"}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                    {entry && request.mode === "document" && (
+                      <p>
+                        Share the entire file <strong>{entry.filename}</strong>{" "}
+                        ({Math.ceil(entry.size / 1024)} KiB). Limit:{" "}
+                        {request.limits.max_document_bytes / 1024 / 1024} MiB.
+                      </p>
+                    )}
+                    <button
+                      className="primary"
+                      disabled={busy || !entry}
+                      onClick={() => void decide(true)}
+                    >
+                      {request.mode === "fields"
+                        ? "Share requested fields once"
+                        : "Share entire document once"}
+                    </button>
+                  </>
                 )}
-                {entry && request.mode === "fields" && (
-                  <dl>
-                    {request.fields.map((f) => (
-                      <div key={f}>
-                        <dt>{f}</dt>
-                        <dd>
-                          {Object.hasOwn(entry.fields, f)
-                            ? entry.fields[f]
-                            : "Field unavailable"}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                )}
-                {entry && request.mode === "document" && (
-                  <p>
-                    Share the entire file <strong>{entry.filename}</strong> (
-                    {Math.ceil(entry.size / 1024)} KiB). Limit:{" "}
-                    {request.limits.max_document_bytes / 1024 / 1024} MiB.
-                  </p>
-                )}
-                <button
-                  className="primary"
-                  disabled={busy || !entry}
-                  onClick={() => void decide(true)}
-                >
-                  {request.mode === "fields"
-                    ? "Share requested fields once"
-                    : "Share entire document once"}
-                </button>
                 <button disabled={busy} onClick={lock}>
                   Lock vault
                 </button>
@@ -346,7 +463,9 @@ export function VaultApproval({ requestId }: { requestId: string }) {
         {finished && (
           <p role="status">
             {request.status === "approved"
-              ? "The requesting agent can collect the approved information once, within 60 seconds."
+              ? request.mode === "import"
+                ? "The document was encrypted and saved. The agent can collect the import receipt within 60 seconds."
+                : "The requesting agent can collect the approved information once, within 60 seconds."
               : request.status === "denied"
                 ? "No information was shared."
                 : "The requesting agent can retrieve the delivery error."}{" "}

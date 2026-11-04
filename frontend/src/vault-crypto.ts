@@ -1,5 +1,5 @@
-// Format v1. Only encrypted envelopes leave the browser, except disclosures
-// explicitly approved by the owner. AAD binds every blob to its vault and role.
+// Format v1. AAD binds every blob to its vault and role. Plaintext leaves the
+// browser only for explicit model extraction or approved agent disclosures.
 export const MAX_VAULT = 64 * 1024 * 1024;
 export const MAX_FILE = 20 * 1024 * 1024;
 type Sealed = { iv: string; data: string };
@@ -26,6 +26,8 @@ export type Session = {
   key: CryptoKey;
   entries: Entry[];
   revision: string | null;
+  vaultId?: string;
+  vaultEpoch?: number;
 };
 const encoder = new TextEncoder();
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
@@ -297,6 +299,68 @@ export async function updateCatalog(
   } finally {
     plain.fill(0);
   }
+}
+
+export function parseFields(text: string): Record<string, string> {
+  const fields = Object.fromEntries(
+    text
+      .split("\n")
+      .filter((l) => l.trim())
+      .map((line) => {
+        const split = line.indexOf("=");
+        if (split < 1)
+          throw new Error("Write fields as name=value, one per line.");
+        return [line.slice(0, split).trim(), line.slice(split + 1).trim()];
+      }),
+  );
+  if (
+    Object.keys(fields).length > 20 ||
+    Object.entries(fields).some(
+      ([k, v]) => !k || k.length > 100 || v.length > 4096,
+    )
+  )
+    throw new Error(
+      "Use up to 20 fields, with names up to 100 characters and values up to 4096 characters.",
+    );
+  return fields;
+}
+
+export async function addDocument(
+  session: Session,
+  bytes: Uint8Array<ArrayBuffer>,
+  filename: string,
+  title: string,
+  tags: string,
+  fields: Record<string, string>,
+  check: () => void,
+) {
+  if (bytes.length > MAX_FILE)
+    throw new Error("Documents must be at most 20 MiB.");
+  if (session.entries.length >= 200)
+    throw new Error("A vault holds at most 200 documents.");
+  const id = opaqueId();
+  const encrypted = await seal(
+    session.key,
+    session.envelope,
+    `document:${id}`,
+    bytes,
+  );
+  check();
+  return await updateCatalog(
+    session,
+    [
+      ...session.entries,
+      {
+        id,
+        title: title.trim() || filename,
+        filename,
+        tags,
+        size: bytes.length,
+        fields,
+      },
+    ],
+    { ...session.envelope.documents, [id]: encrypted },
+  );
 }
 export async function changePassphrase(
   session: Session,

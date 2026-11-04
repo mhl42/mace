@@ -1,5 +1,4 @@
 import hashlib
-import hmac
 import json
 import os
 import secrets
@@ -27,9 +26,9 @@ BROWSER_SESSION_SECONDS = 365 * 86400
 
 def authorize(principal, project_id, action):
     if principal is None:
-        raise MaceError("AUTH_REQUIRED", "Pair this browser or provide a client token.", 401)
+        raise MaceError("AUTH_REQUIRED", "Open the local workspace or provide a client token.", 401)
     if action == "admin" and not principal.owner:
-        raise MaceError("FORBIDDEN", "Only the paired owner can manage settings.", 403)
+        raise MaceError("FORBIDDEN", "Only the local browser can manage settings.", 403)
     if action == "write" and not principal.writable:
         raise MaceError("FORBIDDEN", "This client is read-only.", 403)
     # All clients currently act for one owner. Project-scoped lookups remain mandatory.
@@ -39,33 +38,12 @@ class Credentials:
     def __init__(self, store):
         self.store = store
         self.lock = threading.RLock()
-        self.attempts = []
-        self.pairing_code = None
-        self.pairing_deadline = 0
         with self.store.sql() as db:
             db.execute("DELETE FROM browser_sessions WHERE expires <= ?", (time.time(),))
-        self.new_pairing_code()
 
-    def new_pairing_code(self):
+    def browser_session(self):
+        """Bootstrap local browser CSRF protection without a pairing ceremony."""
         with self.lock:
-            self.pairing_code = secrets.token_urlsafe(18)
-            self.pairing_deadline = time.monotonic() + 600
-            return self.pairing_code
-
-    def pair(self, code):
-        with self.lock:
-            self.attempts = [t for t in self.attempts if time.monotonic() - t < 60]
-            if len(self.attempts) >= 5:
-                raise MaceError("LIMIT_EXCEEDED", "Too many pairing attempts. Wait one minute.", 429)
-            self.attempts.append(time.monotonic())
-            if (
-                not self.pairing_code
-                or time.monotonic() > self.pairing_deadline
-                or not hmac.compare_digest(code, self.pairing_code)
-            ):
-                raise MaceError(
-                    "AUTH_REQUIRED", "Invalid or expired pairing code. Run mace pair locally.", 401
-                )
             session, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
             with self.store.sql() as db:
                 db.execute("DELETE FROM browser_sessions WHERE expires <= ?", (time.time(),))
@@ -77,7 +55,6 @@ class Credentials:
                         int(time.time()) + BROWSER_SESSION_SECONDS,
                     ),
                 )
-            self.pairing_code = None
             return session, csrf
 
     def session(self, token, remember=False):

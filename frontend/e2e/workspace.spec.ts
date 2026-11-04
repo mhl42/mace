@@ -1,36 +1,12 @@
-import { expect, test, type BrowserContext } from "@playwright/test";
-import { execFileSync } from "node:child_process";
+import { expect, test } from "@playwright/test";
 import { createHash } from "node:crypto";
 
-// These workspace journeys share a paired test browser. OAuth and vault approval
-// separately exercise fresh-browser pairing without exhausting the real rate limit.
-let pairedCookies: Awaited<ReturnType<BrowserContext["cookies"]>> | undefined;
-async function pair(page: any) {
-  if (pairedCookies) await page.context().addCookies(pairedCookies);
+async function openWorkspace(page: any) {
   await page.goto("/");
-  if (!pairedCookies) {
-    await expect
-      .poll(() =>
-        page
-          .getByRole("img", { name: "MACE", exact: true })
-          .evaluate(
-            (image: HTMLImageElement) =>
-              image.complete && image.naturalWidth > 0,
-          ),
-      )
-      .toBe(true);
-    const code = execFileSync(
-      "../.venv/bin/mace",
-      ["pair", "--data-dir", process.env.MACE_TEST_DATA!],
-      { encoding: "utf8" },
-    ).trim();
-    await page.getByLabel("Pairing code").fill(code);
-    await page.getByRole("button", { name: "Connect workspace" }).click();
-  }
   await expect(
     page.getByRole("heading", { name: "Knowledge starts here." }),
   ).toBeVisible();
-  pairedCookies = await page.context().cookies();
+  await expect(page.getByLabel("Pairing code")).toHaveCount(0);
   await expect
     .poll(() =>
       page
@@ -42,12 +18,12 @@ async function pair(page: any) {
     .toBe(true);
 }
 
-test("pair, create, edit, search, ingestion, and agent settings", async ({
+test("open localhost, create, edit, search, ingestion, and agent settings", async ({
   page,
 }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await pair(page);
+  await openWorkspace(page);
   await page.getByRole("button", { name: "New project", exact: true }).click();
   await page.getByLabel("Project name").fill("Release knowledge");
   await page
@@ -171,7 +147,7 @@ test("pair, create, edit, search, ingestion, and agent settings", async ({
 test("stale browser draft stays intact and protected ingestion opens review", async ({
   page,
 }) => {
-  await pair(page);
+  await openWorkspace(page);
   await page.getByRole("button", { name: "New project", exact: true }).click();
   await page.getByLabel("Project name").fill("Conflict review");
   await page
@@ -260,7 +236,7 @@ test("stale browser draft stays intact and protected ingestion opens review", as
 test("model selection persists and keeps a previously configured model available", async ({
   page,
 }) => {
-  await pair(page);
+  await openWorkspace(page);
   // Simulate an installation that already saved a snapshot outside the shortlist.
   await page.route("**/api/settings", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
@@ -336,7 +312,7 @@ test("model selection persists and keeps a previously configured model available
   });
 });
 
-test("OAuth pairs the owner, asks for consent, and creates a revocable connection", async ({
+test("OAuth opens locally, asks for consent, and creates a revocable connection", async ({
   page,
 }) => {
   const origin = "http://127.0.0.1:7821";
@@ -368,16 +344,6 @@ test("OAuth pairs the owner, asks for consent, and creates a revocable connectio
   });
   expect(authorization.status()).toBe(302);
   await page.goto(authorization.headers().location);
-  await expect(
-    page.getByText("Pairing does not approve access.", { exact: false }),
-  ).toBeVisible();
-  const pairing = execFileSync(
-    "../.venv/bin/mace",
-    ["pair", "--data-dir", process.env.MACE_TEST_DATA!],
-    { encoding: "utf8" },
-  ).trim();
-  await page.getByLabel("Pairing code").fill(pairing);
-  await page.getByRole("button", { name: "Connect workspace" }).click();
   await expect(
     page.getByRole("heading", { name: "Allow access to MACE?" }),
   ).toBeVisible();

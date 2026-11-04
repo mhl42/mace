@@ -14,6 +14,17 @@ class FakeProvider:
         self.review = False
         self.invalid = False
 
+    async def extract_fields(self, text):
+        if "EXTRACTION_FAILURE_FIXTURE" in text:
+            raise MaceError("PROVIDER_ERROR", "Model unavailable for this test.")
+        return {
+            "fields": [
+                {"name": "passport_number", "value": "UI-PASSPORT-0042"},
+                {"name": "full_name", "value": "Jane Example"},
+            ],
+            "warnings": ["Review the recognized identifier."],
+        }, {"total_tokens": 25}
+
     async def synthesize(self, evidence, context):
         self.calls += 1
         sid = "invented" if self.invalid else evidence[0]["id"]

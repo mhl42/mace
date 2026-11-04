@@ -1,182 +1,226 @@
-# Encrypted document vault
+# Encrypted document vaults
 
-Open **Vault** in the sidebar and create a unique passphrase of at least 12
-characters. Save the generated recovery key separately from MACE and your backup.
-Pairing the browser does not unlock the vault. Neither MACE nor an agent can reset
-the passphrase without the current passphrase or recovery key.
+Open **Vault** in the sidebar. Choose **New vault**, give it a name, and create a
+unique passphrase of at least 12 characters. Each vault has its own random key,
+passphrase, recovery key, encrypted catalog, and documents. Save each recovery key
+separately from MACE and its backups. Neither MACE nor an agent can reset a lost
+passphrase without that vault's recovery key.
 
-Upload a document, optionally adding a title, tags, and confidential fields as
-`name=value`, one per line. Fields are entered manually; the vault does not run
-OCR, document extraction, or model synthesis. Search matches titles and tags only
-in the unlocked browser. Downloads produce ordinary, decrypted files; protect
-those files separately. Uploaded files are downloaded, never rendered as active
+The localhost workspace opens directly, without browser pairing. This does not
+unlock any vault. Choose a vault using the selector; switching vaults locks the
+previous one. **Manage vault** offers renaming and, after unlocking, deletion.
+Names must be unique, ignoring case. Up to 32 vaults are supported. An existing
+single vault appears automatically as **Personal**, with its original passphrase,
+recovery key, and documents. Vault names are visible while locked and are stored
+as plaintext; avoid putting confidential details in the name.
+
+## Import and review fields
+
+After unlocking, choose a file and optionally enter a title and tags. **Extract
+fields with the configured model** is enabled by default. Click **Extract fields
+and review** to read the document using the same bounded converters as knowledge
+imports. PDFs use embedded text where available, with OCR for scanned pages;
+images use OCR. OCR requires Tesseract and English language data, as described in
+[the ingestion guide](ingestion.md).
+
+Extraction sends the document's extracted text through the local API to your
+configured OpenAI model, using the key, model, and budgets saved in **Settings &
+agents**. It makes a billable model request. The request uses structured output,
+`store=false`, no conversation, and no tools. This disables response storage; it
+does not promise that the provider has no other retention. The original file is
+not uploaded to OpenAI by this flow. Review warnings and correct the suggested
+fields before clicking **Encrypt and save document**. Nothing is added to the
+vault until that final step. Model and OCR suggestions can be wrong.
+
+Typical fields include `passport_number`, `full_name`, `date_of_birth`,
+`nationality`, `issuing_country`, `issue_date`, `expiry_date`,
+`certificate_number`, and `issuing_organization`. Suggestions omit missing values
+rather than guessing. Edit fields as `name=value`, one per line. Up to 20 fields
+are supported, with names up to 100 characters and values up to 4096 characters.
+Line breaks in suggested values are flattened for this editor.
+
+To store a file without sending its contents to a model, turn extraction off and
+enter fields manually. Unsupported documents, missing OCR dependencies, model
+failures, or budget limits leave the file available for manual import. The
+extraction endpoint does not create a project, knowledge source, job, index entry,
+or audit record. It accepts at most two concurrent extractions. Conversion uses
+a private temporary directory, preferably memory-backed `/dev/shm` on Linux,
+removed after success, failure, or cancellation; other hosts may temporarily write
+plaintext to their system temporary directory. Model input and suggestions remain
+transient in the service and browser.
+
+Search matches titles and tags only in the unlocked browser. Downloads produce
+ordinary decrypted files. Uploaded files are downloaded, never rendered as active
 content under the MACE origin.
 
-Documents can be stored and shared with agents up to **20 MiB per file**. Choosing
-a file above the storage limit shows a warning immediately and disables upload.
-If the server advertises a smaller agent retrieval limit, files above that limit
-also show a warning before upload, explaining that only selected fields can be
-shared. The browser uses the server's advertised limits for these checks.
+Each vault holds up to **200 documents**, **20 MiB per file**, and **64 MiB of
+encoded encrypted data**. Choosing a larger file warns immediately and disables
+import. If a server advertises a smaller agent retrieval limit, the UI also warns
+that only fields can be shared above that limit.
 
-The vault locks after five minutes without keyboard/pointer activity, when its tab
-becomes hidden, on reload, and when leaving the Vault screen. Locking drops browser
-references to keys and decrypted metadata, cancels key derivation, and asks the
-server to clear approved, uncollected disclosures. The server also rejects delayed
-approval requests from before that lock. Network failure can prevent immediate
-server clearing; the server's independent expiry still applies. JavaScript and
-Python do not guarantee secure memory erasure; memory, swap, crash dumps, browser
-extensions, and host malware remain part of the device trust boundary.
+A vault locks after five minutes without keyboard/pointer activity, when its tab
+becomes hidden, on reload, or when leaving its screen. Locking drops references to
+keys and decrypted metadata, cancels browser work, and asks the server to clear
+uncollected disclosures from that vault. Other vaults' approvals remain available.
+Delayed approvals using the previous vault epoch fail. Network failures can delay
+server clearing; independent expiry still applies. JavaScript and Python cannot
+guarantee secure memory erasure. Memory, swap, crash dumps, browser extensions,
+and host malware remain within the device trust boundary.
 
-## Agent use
+## Agent access
 
-Existing MCP read/write permissions grant no automatic vault content access. There
-is no tool to discover vault documents, titles, or fields. An authenticated agent
-can request a disclosure; you select the document and approve the exact requested
-fields or the entire file in the browser. Requests appear under **Vault → Agent
-access requests**, including the configured client name, connection ID, and
-agent-stated purpose. The purpose is descriptive, not an enforceable restriction
-on the agent's later behavior.
-
-Each `request_vault_access` response includes an `approval_url` such as
-`http://127.0.0.1:7820/?vault_request=<request-id>`, using the service's configured
-host and port. The agent can open it with its client's browser-opening capability
-or present it as a clickable link. MACE does not launch a browser on the server.
-
-The focused page pairs the browser if needed, displays the requesting connection,
-agent-stated purpose, and requested access, and asks for the vault passphrase (or
-recovery key). Decryption happens locally in that page. After unlocking, choose
-the document and review the exact fields or full-file disclosure before explicitly
-approving. Opening the link, pairing, and unlocking do not approve access. Denial
-is available without unlocking. The passphrase and recovery key never enter the
-URL, backend requests, or agent conversation.
-
-The focused page clears its unlocked state immediately after approval or denial.
-Its approved response remains available for the agent's one-time collection even
-after the page is closed. Hiding/leaving the page during an active delivery cancels
-only that request; unrelated approvals remain available. Expired, revoked,
-already-decided, and unknown requests do not offer an unlock/approval form.
-Reloading a remembered, paired browser still requires unlocking again.
-
-Example MCP calls:
+MCP read/write permissions grant no automatic access to encrypted content. There
+is no tool to discover vaults, documents, titles, or stored fields. An agent can
+supply a `vault_name` already provided by the user, or omit it so the owner can
+choose. Requests show the connection name, ID, agent-stated purpose, and exact
+requested access. The purpose is descriptive, not an enforceable restriction on
+later use.
 
 ```json
-{"name":"request_vault_access","arguments":{"purpose":"Fill the passport section of the visa application","mode":"fields","fields":["name","number","expiry_date"]}}
+{"name":"request_vault_access","arguments":{"purpose":"Complete a visa application","mode":"fields","fields":["full_name","passport_number","expiry_date"],"vault_name":"Travel"}}
 ```
+
+The response includes an `approval_url`, such as
+`http://127.0.0.1:7820/?vault_request=<request-id>`, on the configured local origin.
+The agent opens it using its client's browser capability or presents it as a
+clickable link. MACE does not launch a browser on the server. The focused page
+opens without pairing, lets the owner choose a vault unless one was requested,
+and asks for its passphrase or recovery key. Decryption happens in the browser.
+Opening a link and unlocking never approve access. Choose a document, review the
+exact fields or complete file, and explicitly share once. Denial requires no
+unlocking. Secrets never enter URLs, backend requests, or agent conversations.
 
 ```json
 {"name":"collect_vault_response","arguments":{"request_id":"ID_FROM_REQUEST"}}
 ```
 
-To request a whole file, use `mode: "document"` and omit `fields`. Responses contain
-`filename` and `data_base64`. Field responses contain only the approved `fields`
-map; they omit other metadata and the file. Field names must match the manually
-entered names exactly. Missing fields cannot be approved.
+For complete files use `mode: "document"` and omit `fields`. The payload contains
+`filename` and `data_base64`; field responses contain only the approved `fields`
+map. Field names must match the stored names exactly. Missing fields cannot be
+approved.
 
-Requests expire after five minutes. An approved result expires after at most 60
-seconds (or the original request deadline, whichever is sooner), and can be
-retrieved once by its requesting connection. Pending polls return `pending`;
-approval returns `approved` with a payload; denial returns `denied`. Delivery
-failures return an MCP tool error (`isError: true`) with a specific code and message
-in `structuredContent.error`, as well as the current file limits. Codes include
-`FILE_TOO_LARGE`, `DECRYPTION_FAILED`, `FIELDS_UNAVAILABLE`, `DOCUMENT_UNAVAILABLE`,
-`DELIVERY_FAILED`, `VAULT_LOCKED`, `VAULT_CHANGED`, `CAPACITY_EXCEEDED`,
-`REQUEST_EXPIRED`, and `RESPONSE_EXPIRED`. A failed request is terminal: correct
-the problem and request access again rather than continuing to poll it.
+The focused page clears unlocked state after a decision. Closing a completed page
+preserves the collectible response; leaving during an active delivery cancels only
+that request. Unknown, expired, revoked, or already-decided URLs offer no approval
+form. A remembered browser session never remembers a vault key.
 
-The browser reports delivery failures using fixed error codes, without sending
-local exception text, filenames, or document contents. Server validation failures
-also end the request with an error visible to its requesting agent. Locking during
-an active browser delivery cancels that delivery. If the connection fails so that
-the browser cannot report an error, server-side expiry still ends the request.
-Expired plaintext is removed immediately on use or by the cleanup task; the small
-error result remains available for up to another 60 seconds. Revoked connections
-lose access immediately. Already collected or forgotten requests return
-`NOT_FOUND`. A lost collection response cannot be replayed;
-request access again. Locking, vault mutations, revocation, and process restart
-invalidate uncollected approvals. There is no standing or unattended access: the
-owner must open the vault and approve each disclosure. Denial is available while
-locked. Browser inactivity does not cancel pending, undecided requests.
+## Agent imports
 
-Only approved plaintext is sent from the browser through the local MACE process
-to the agent. The server holds it in memory, without storing it in SQLite, wiki
-files, jobs, or audit logs. A five-second cleanup task removes expired plaintext
-and revoked entries; expiry and revocation are also checked on use. Limits are
-three outstanding requests per connection and 32 overall. Full-file responses
-support 20 MiB of decoded bytes, with a separate JSON/HTTP allowance for base64
-expansion and metadata (about 26.7 MiB). Field responses remain capped at 1 MiB
-of JSON. A 64 MiB aggregate budget bounds approved, uncollected responses; excess
-deliveries fail with `CAPACITY_EXCEEDED` until other responses are collected or
-expire. Individual MCP clients may impose additional response/context limits.
+A writable MCP connection can extract document fields using its own PDF, OCR,
+and model capabilities, then call:
 
-Once disclosed, information may enter agent/provider context, logs, or saved
-conversations. Revocation cannot retract that information. A client with broad
-filesystem or execution access to your OS account is outside the protection
-provided by MACE's API permissions.
+```json
+{"name":"request_vault_import","arguments":{"purpose":"Store my passport","filename":"passport.pdf","data_base64":"BASE64_FILE_BYTES","fields":{"passport_number":"EXTRACTED_VALUE"},"title":"Passport","tags":"identity","vault_name":"Travel"}}
+```
+
+`purpose`, `filename`, `data_base64`, and `fields` are required; `fields` may be
+empty. The file must be nonempty and at most 20 MiB. `title`, `tags`, and
+`vault_name` are optional. Use concise snake_case field names and preserve exact
+identifiers. No host filesystem paths or passphrases are accepted. This operation
+makes no additional model call through MACE.
+
+Open the returned approval URL. The owner chooses/unlocks the destination vault,
+reviews the agent-supplied fields, edits them if needed, and clicks **Encrypt and
+save to vault**. Only the browser encrypts the file and catalog. The server checks
+the pending request, selected vault, epochs, and expected revision before an
+atomic encrypted snapshot write. Stale or duplicate decisions cannot overwrite a
+newer vault. Unlocking alone saves nothing. The agent polls
+`collect_vault_response` for a one-time receipt:
+
+```json
+{"status":"approved","payload":{"imported":true,"vault_name":"Travel"}}
+```
+
+The receipt contains no file or confidential fields and survives subsequent
+locking. Incoming import plaintext is held only in bounded process memory until
+approval, denial, failure, expiry, revocation, or shutdown. It is never placed in
+knowledge jobs or durable storage. The owner-only request-document endpoint serves
+the pending file to the approval page without granting the agent any read access.
+A failed import reports `IMPORT_FAILED` to the calling agent.
+
+## Expiry and delivery limits
+
+Requests expire after five minutes. Approved results are collectible once by their
+requesting connection for at most 60 seconds, or until the original request
+deadline, whichever comes first. Pending polls return `pending`; denial returns
+`denied`. A lost collection response cannot be replayed.
+
+Failures return MCP `isError: true` with a code and message in
+`structuredContent.error`. Examples include `FILE_TOO_LARGE`, `DECRYPTION_FAILED`,
+`FIELDS_UNAVAILABLE`, `DOCUMENT_UNAVAILABLE`, `DELIVERY_FAILED`, `IMPORT_FAILED`,
+`VAULT_LOCKED`, `VAULT_CHANGED`, `CAPACITY_EXCEEDED`, `REQUEST_EXPIRED`, and
+`RESPONSE_EXPIRED`. Failed requests are terminal. Browser error reports use fixed
+codes without local exception text. When the browser cannot report an error,
+server expiry still ends the request. Expired plaintext is removed on use or by a
+five-second cleanup task; a small error remains collectible for another 60 seconds.
+Revocation disallows use immediately. Collected or forgotten requests return
+`NOT_FOUND`. Restart forgets all requests. There is no unattended access.
+
+Three requests per connection and 32 overall are allowed. Complete documents
+support 20 MiB decoded, with about 26.7 MiB plus metadata allowed for base64 JSON.
+The MCP transport accepts base64-expanded imports at this limit. Field disclosures
+are capped at 1 MiB of JSON. Pending import payloads and approved, uncollected
+responses share a **64 MiB aggregate memory budget**. Individual MCP clients may
+impose smaller limits. Disclosed information can enter agent/provider context,
+logs, or saved conversations; revocation cannot retract it.
 
 ## Backup, recovery, and deletion
 
-**Encrypted backup and restore** downloads a portable `mace-vault.encrypted.json`.
-It contains encrypted documents, catalog, and protected keys. It excludes agent
-requests and disclosures. A full operational backup of MACE's data directory also
-includes the encrypted vault; ordinary project and OKF exports exclude it.
+**Encrypted backup and restore** downloads the selected vault as a portable
+`mace-vault-<name>.encrypted.json`, excluding names from the envelope and omitting agent requests. Each vault needs
+its own backup and passphrase or recovery key. Full operational data-directory
+backups include all encrypted vaults; project and OKF exports exclude them.
 
-Restore accepts either the backup's passphrase or recovery key, authenticates the
-catalog and every document, verifies sizes, and atomically replaces the encrypted
-vault only after successful verification. Replacing an existing vault requires an
-explicit checkbox. Concurrent changes return a conflict instead of overwriting
-them; lock and unlock again to load the current revision. A backup can also be
-restored into an installation with no existing vault.
+Restore authenticates the catalog and every file, verifies sizes, then atomically
+replaces only the selected vault. Replacement requires an explicit checkbox and
+uses revision conflict protection. To restore a backup as another vault, choose
+**New vault**, enter a unique name, and use the backup form. Renaming does not
+change its passphrase or recovery key.
 
-Recovery-key unlocking also permits changing the passphrase under **Change vault
-passphrase**. Changes rewrap the same random vault key; they do not rewrite each
-document. The recovery key remains valid. Old backups retain their old passphrase
-and recovery access. Lost or compromised recovery keys currently require creating
-a fresh vault and transferring documents; there is no recovery-key rotation UI.
+Recovery unlocking also permits passphrase changes. These rewrap the same vault
+key; the recovery key remains valid. Older backups retain their old passphrase.
+A lost or compromised recovery key requires a fresh vault and document transfer;
+there is no recovery-key rotation UI. Deleting a document or vault removes its
+current stored snapshot, without erasing backups, downloads, OS snapshots, or
+copies previously disclosed.
 
-Deletion removes a document from the current encrypted snapshot. Existing backups,
-downloaded copies, OS snapshots, and copies already shared with agents retain it.
-This is not a secure-erasure guarantee.
+## Storage and cryptography
 
-## Format and implementation boundaries
+New vaults are stored atomically at `<data-dir>/vault/<opaque-id>.json`, outside
+project directories, with owner-only permissions. The outer object holds the
+plaintext vault name and its version-1 encrypted envelope. The legacy
+`vault/encrypted.json` remains readable as **Personal**; migration does not require
+re-encryption. Ciphertext sizes and document counts are visible. Every mutation
+writes a complete snapshot.
 
-The version-1 envelope is stored atomically at `<data-dir>/vault/encrypted.json`,
-outside project directories, with owner-only permissions. It contains a random
-128-bit vault ID, fixed KDF identifier, random salt, two protected copies of a
-random 256-bit vault key, an encrypted catalog, and document ciphertexts keyed by
-random 128-bit IDs. Filenames, titles, tags, sizes in the catalog, and confidential
-fields are encrypted. The outer format exposes document counts and ciphertext
-sizes. Vault capacity is 64 MiB encoded, at most 200 files, and 20 MiB per file.
-Each change writes a complete snapshot; this first version targets small personal
-document collections rather than large archives.
+Each envelope contains a random 128-bit cryptographic vault ID, random salt, fixed
+KDF identifier, two protected copies of an independent random 256-bit vault key,
+an encrypted catalog, and ciphertexts keyed by random document IDs. Filenames,
+titles, tags, catalog sizes, and fields are encrypted. Cryptography uses:
 
-Cryptography runs in the browser:
+- Argon2id v19, 64 MiB, three passes, four lanes, 32-byte output, 16-byte random
+  salt, and pinned `@noble/hashes` in a cancellable Web Worker.
+- Native Web Crypto AES-256-GCM, random 96-bit IVs, 128-bit authentication tags,
+  and AAD `mace-vault:1:<vault-id>:<role>` for `catalog`, `document:<id>`,
+  `password`, and `recovery`.
+- Independent passphrase-derived and random recovery wrapping keys. Recovery
+  keys are 32 random bytes encoded as base64; active CryptoKeys are non-exportable.
+- SHA-256 revisions for concurrency; server schemas validate envelope shape and
+  limits, while the browser authenticates ciphertext.
 
-- Argon2id v19, 64 MiB, three passes, four lanes, 32-byte output, and a random
-  16-byte salt, using pinned `@noble/hashes` in a cancellable local Web Worker.
-- Native Web Crypto AES-256-GCM, fresh random 96-bit IVs, 128-bit authentication
-  tags, and additional authenticated data `mace-vault:1:<vault-id>:<role>`.
-  Roles are `catalog`, `document:<document-id>`, `password`, and `recovery`.
-- Passphrase-derived and random recovery keys independently protect the vault
-  key. The recovery key is 32 random bytes encoded as base64. Active CryptoKeys
-  are non-exportable. Temporary byte buffers are cleared where practical.
-- Envelopes use optimistic concurrency with the SHA-256 revision of the stored
-  JSON. Server schemas enforce opaque IDs, encoding, bounds, and versioning;
-  authentication of ciphertext occurs in the browser.
+The server cannot decrypt stored vaults. Passphrases, recovery keys, and decrypted
+catalogs never reach it. Explicit field extraction, incoming agent imports, and
+approved disclosures are the plaintext transport exceptions. Browser routes use
+local sessions, Host/Origin and Fetch Metadata enforcement, CSRF checks, CSP, and
+`Cache-Control: no-store`. The service remains loopback-only HTTP. Local access
+assumes a trusted OS account and browser; it is not a multi-user authentication
+system. Encryption protects copied storage and backups without their secrets,
+not a compromised host or frontend. Full-disk encryption adds protection for
+runtime data and temporary conversion workspaces. The implementation has not had
+an independent cryptographic audit.
 
-The vault has no server-side decryption capability. Passphrases, recovery keys,
-and decrypted catalogs are not sent to the backend. Browser APIs use existing
-paired-owner authentication, Origin/Host enforcement, CSRF checks, CSP, and
-`Cache-Control: no-store`. Approved agent results are the explicit exception to
-ciphertext-only transport. The endpoint remains loopback-only HTTP, as elsewhere
-in MACE; this does not introduce a remote service or sync protocol.
-
-This protects a copied data directory or encrypted backup without its secret.
-It does not protect an unlocked browser or a compromised host/frontend. MACE
-serves the JavaScript that handles keys, so trusted application code remains
-essential. Full-disk encryption supplies another layer for local runtime data.
-This implementation has not undergone an independent cryptographic audit.
-
-References: [OWASP cryptographic storage](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html),
+References: [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs),
+[Responses storage control](https://developers.openai.com/api/docs/guides/migrate-to-responses),
 [Argon2 RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html),
 [noble-hashes](https://github.com/paulmillr/noble-hashes), and
 [Web Crypto AES-GCM](https://developer.mozilla.org/en-US/docs/Web/API/AesGcmParams).

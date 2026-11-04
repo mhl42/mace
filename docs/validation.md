@@ -1,30 +1,30 @@
 # Validation and release status
 
-Latest local validation: Linux, 2026-11-03, using the pinned `requirements.lock` and `frontend/package-lock.json`. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key was used and no paid synthesis call was made. Earlier OCR and native macOS results below refer to the prior validation runs, rather than a new cross-platform certification of the vault changes.
+Latest local validation: Linux, 2026-11-04, using the pinned `requirements.lock` and `frontend/package-lock.json`. Runtime documents and test credentials were isolated in temporary directories. No real OpenAI key was used and no paid synthesis call was made. Earlier OCR and native macOS results below refer to the prior validation runs, rather than a new cross-platform certification of the vault changes.
 
 ## Automated coverage
 
-**143 backend tests and all five browser journeys passed.** Four existing OCR cases were excluded because this environment lacks Tesseract; they were not counted as passes. The backend suite covers:
+**158 backend tests and all six browser journeys passed.** Four existing OCR cases were excluded because this environment lacks Tesseract; they were not counted as passes. The backend suite covers:
 
 - Project naming, identity, archive/unarchive, restart persistence, and isolated page/source/job/search/context retrieval.
 - Exact-byte optimistic revisions, simultaneous competing writers, current pages without stored page history, explicit page protection, idempotency, moves, relative links, and provenance preservation.
 - Seven actual process-exit fault points: before/after journal persistence, first/all file replacements, compact receipt persistence, and before/after index updates. Restart produces the full old or new change set, with a compact retry receipt and no retained page snapshots. A concurrent external edit is retained separately.
 - Valid and malformed external Markdown, unknown OKF types/metadata, v0.1 timestamps, single-mapping verification, YAML alias rejection, and reserved pages.
 - Full-project and OKF export/import, current-page portability, compact legacy-receipt migration, and omission of legacy page history, archive hash validation, traversal, duplicate paths, symlinks, and captured-source integrity checks.
-- Browser pairing, remembered-browser restart persistence, cookie/server expiry renewal, durable logout and old-cookie rejection, independent browser sessions, exclusion from exports, same-origin/CSRF enforcement, Host validation, redacted settings validation errors, secret-file permissions, client capability and revocation.
-- OAuth discovery and dynamic registration, explicit paired-owner consent, read/write scope enforcement, PKCE and callback binding, authorization-code single use and expiry, access/refresh expiry, refresh rotation/downscoping/replay revocation, cross-client isolation, secret-based registration, issuer-bound errors, request size limits, manual-token compatibility, and restart persistence with resource binding across port changes.
-- MCP 2026-07-28 discovery and tool calls; 2025-11-25 initialization, the 16-tool interface including vault requests/collection, and nested page resources; simultaneous independent clients obtaining identical coherent context.
+- Automatic localhost session creation without pairing, remembered-session restart persistence, cookie/server expiry renewal, durable logout and old-cookie rejection, independent browser sessions, exclusion from exports, same-origin/CSRF and Fetch Metadata enforcement, Host validation, redacted settings validation errors, secret-file permissions, client capability and revocation.
+- OAuth discovery and dynamic registration, explicit local-owner consent, read/write scope enforcement, PKCE and callback binding, authorization-code single use and expiry, access/refresh expiry, refresh rotation/downscoping/replay revocation, cross-client isolation, secret-based registration, issuer-bound errors, request size limits, manual-token compatibility, and restart persistence with resource binding across port changes.
+- MCP 2026-07-28 discovery and tool calls; 2025-11-25 initialization, the 17-tool interface including vault requests/imports/collection, and nested page resources; simultaneous independent clients obtaining identical coherent context.
 - Complete context-envelope budgeting, empty results, explicit truncation, keyed source provenance, and exclusion of captured source text unless explicitly requested.
 - Durable ingestion, content deduplication, immutable replacement source versions, protected-page review, cancellation, invalid provenance, saved-proposal reuse, and explicit retry after an unknown provider outcome.
 - Mocked Responses API requests with the configured model, schema, official endpoint, no tools, `store=false`, bounded retries, refusal/incomplete handling, and sanitized provider errors.
 - DNS answers containing private addresses, pinned numeric connections, public-to-private redirects, oversized transfers, compressed-response rejection, and converter kernel-level network denial.
 - Platform-specific data defaults, missing macOS isolation failing closed, LaunchAgent plist round-tripping with paths containing spaces, mocked service install/reload, and network denial inherited by converter children. Native macOS checks passed on both Apple Silicon and Intel GitHub runners.
 
-Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover pairing, projects, manual create/edit/preview, search, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, a 390-pixel viewport without horizontal overflow, synthesis-model selection and persistence, preservation of previously saved model IDs, the bundled client connection guide, and the OAuth pairing/consent/callback/token/revocation journey at a 390-pixel viewport.
+Playwright runs real Chromium against the built UI and backend, using a mock synthesis provider confined to the test harness. Journeys cover direct localhost startup, named vaults, field extraction, agent imports, projects, manual create/edit/preview, search, ingestion, source viewing, client creation/revocation, stale browser drafts, protected-page review, script/remote-image suppression, a 390-pixel viewport without horizontal overflow, synthesis-model selection and persistence, preservation of previously saved model IDs, the bundled client connection guide, and the OAuth consent/callback/token/revocation journey at a 390-pixel viewport.
 
-`ruff check`, `ruff format --check`, TypeScript compilation, Vite production build, and Python wheel/sdist builds are included. The built wheel contains the UI assets; a separate installed-wheel smoke check passed for backend startup, asset serving, pairing, and the project API. The [OCR-fix validation run](https://github.com/mhl42/mace/actions/runs/39947552765) passed the complete suite on Ubuntu 24.04, macOS 15 Apple Silicon, and macOS 15 Intel. The four OCR fixture tests exercise the `/tmp` path case that previously failed on macOS: MACE now resolves the generated image path before passing it to Tesseract, avoiding Leptonica’s temporary-path rewriting.
+`ruff check`, `ruff format --check`, TypeScript compilation, Vite production build, and Python wheel/sdist builds are included. The built wheel contains the UI assets; a separate installed-wheel smoke check passed for backend startup, asset serving, and the project API (historical check before pairing removal). The [OCR-fix validation run](https://github.com/mhl42/mace/actions/runs/39947552765) passed the complete suite on Ubuntu 24.04, macOS 15 Apple Silicon, and macOS 15 Intel. The four OCR fixture tests exercise the `/tmp` path case that previously failed on macOS: MACE now resolves the generated image path before passing it to Tesseract, avoiding Leptonica’s temporary-path rewriting.
 
-## Vault validation — 2026-11-03
+## Vault validation — 2026-11-04
 
 Ruff, Prettier, TypeScript, the production frontend build, and wheel/sdist builds
 passed. The wheel was checked for the current UI, vault/approval backend, and
@@ -51,14 +51,29 @@ Failed deliveries end the request with a specific error code visible to its agen
 Approval-link checks cover the configured service origin, owner authentication,
 side-effect-free request details without disclosure payloads, expired/revoked
 links, and scoped cancellation that preserves unrelated approvals. Chromium also
-opens the URL in a fresh browser context, pairs it, rejects an incorrect passphrase,
+opens the URL in a fresh browser context without pairing, rejects an incorrect passphrase,
 unlocks without granting access, previews only requested fields, and approves
 fields and complete files. Closing the finished page preserves collection;
 subsequent pages remain locked. Denial without unlocking and unknown links are
 covered, along with checks that unlock secrets never enter browser POST bodies.
-Unrelated workspace journeys reuse a
-paired test session so fresh-browser vault and OAuth checks stay within the
-production pairing rate limit.
+Named-vault coverage checks legacy Personal vault compatibility, independent names,
+passphrases, catalogs, revisions, and lock epochs; renaming/deletion; duplicate names;
+and preservation of other vaults' approvals, including after legacy-vault saves.
+MCP imports are tested with write permission, requester binding, transient payloads,
+expiry/revocation/capacity cleanup, owner-only preview/download, atomic encrypted
+publication, one-time receipts, and an actual 5 MiB import crossing the old inbound
+transport cap.
+
+The new Chromium journey reviews mocked model fields from a real converter,
+corrects suggestions before saving, switches between different vault passphrases,
+falls back to manual import after model failure, imports an agent-supplied file
+through browser approval, corrects its fields, and retrieves only the approved
+corrected field through MCP. It checks mobile layout, absence of passphrases in
+POST bodies, and absence of document/field plaintext in durable runtime storage.
+Extraction tests exercise a real text PDF through the isolated converter, missing
+OCR dependency reporting (or OCR when installed), structured provider settings,
+invalid/duplicate suggestions, safe errors, and concurrency-slot cleanup. Models
+are mocked; no live confidential document or paid model request was used.
 
 ## Extraction matrix
 
@@ -103,6 +118,6 @@ The raw measured result is retained in `docs/benchmark.json`. These are applicat
 - Broaden the document corpus, accessibility/browser matrix, crash campaigns, and concurrent-load measurements before general release.
 - Source/converter limits are configurable locally using environment variables; synthesis budgets are exposed in Settings. Byte-v1 is deliberately more conservative than typical model tokenizers. Oversized inputs fail with split guidance rather than automatic chunked synthesis.
 - Archive import currently accepts ZIP. An existing OKF directory can be zipped and imported; direct arbitrary filesystem-path import is intentionally absent from agent tools.
-- Browser pairing persists in the operational database; restoring an old in-memory-session installation requires one new pairing. External filesystem edits are detected by polling, and simultaneous external-write conflicts require manual reconciliation of preserved copies.
+- Local browser sessions persist in the operational database and are established automatically when the workspace opens. External filesystem edits are detected by polling, and simultaneous external-write conflicts require manual reconciliation of preserved copies.
 
 The implementation is usable locally; completion of the specification's release acceptance checklist should not be inferred from code and mock tests alone.

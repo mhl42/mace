@@ -7,7 +7,7 @@ MACE accepts OAuth and manually configured bearer tokens at the same time. Choos
 Confidential documents use a separate encrypted vault. Connected agents can call
 `request_vault_access` and `collect_vault_response`, but every disclosure requires
 approval in the browser. The returned `approval_url` opens a focused page for
-pairing, local vault unlocking, and explicit consent. Neither read nor write access
+local vault unlocking and explicit consent. A writable connection can also request a browser-approved import with `request_vault_import`, supplying its own extracted fields; see the [vault guide](vault.md#agent-imports). Neither read nor write access
 automatically exposes vault content. See the [vault guide](vault.md) for field and document requests, expiry,
 and security boundaries.
 
@@ -20,15 +20,15 @@ and security boundaries.
 
 1. Add MACE's endpoint to your agent as a **Streamable HTTP** MCP server without a fixed Authorization header. Leave an optional **Bearer token** field blank. If the client has an authentication selector, choose OAuth; a separate OAuth selector is not required. No copied token, external account, or OAuth client secret is needed for automatic registration.
 2. Save the server, then choose **Authenticate**, **Sign in**, or the client's login command below. The client discovers OAuth from MACE's authentication challenge, registers itself, and opens MACE's approval page in your browser. Saving the URL alone may not start sign-in.
-3. If the browser isn't paired, enter the code printed by MACE, or run `mace pair` for a fresh one. Pairing alone does not grant the agent access.
+3. The localhost page opens directly. Opening it does not grant the agent access; review and approve the requested permissions.
 4. Check the client name, client ID, and callback URL. The name is supplied by the client. Choose **Read-only** or, if the agent requested it, **Read and write**, then click **Allow access**. **Deny** returns to the agent without granting access.
 5. Return to the agent and ask: **“Use MACE to list my projects.”** An empty list means the connection worked but no projects exist yet.
 
 Read-only grants `mace:read`: projects, pages, search, context, and captured sources. Read/write also grants `mace:write`: source ingestion and page creation/updates. Neither grants administration or access to API keys. Every connection can access all the owner's projects; explicitly select the intended project in your prompts. **Settings & agents → Agent connections** lists approved OAuth connections; **Revoke** immediately disables their access and refresh tokens.
 
-Approval requests expire after ten minutes and authorization codes after two minutes. Access tokens last fifteen minutes; clients that request refresh support receive rotating refresh tokens lasting thirty days. Normal refresh needs no browser interaction. A reused refresh token revokes the connection and requires a new approval. Grants and remembered owner browsers survive MACE restarts. Pair each browser profile/site address once; its one-year session renews when the workspace opens. Disconnecting the browser, clearing/expiring its cookies, or a year of inactivity requires pairing again. Upgrades from the older in-memory session implementation need one final pairing. A remembered browser still has to approve every new OAuth connection.
+Approval requests expire after ten minutes and authorization codes after two minutes. Access tokens last fifteen minutes; clients that request refresh support receive rotating refresh tokens lasting thirty days. Normal refresh needs no browser interaction. A reused refresh token revokes the connection and requires a new approval. Grants and local browser sessions survive MACE restarts. Browser sessions open automatically on localhost and still require explicit approval for every new OAuth connection.
 
-The browser pairing code proves ownership of this local MACE instance. It is separate from your agent's provider login and the OpenAI key used for MACE synthesis. OAuth does not use or expose that API key.
+Browser pairing is not required on localhost. The local session protects browser actions from cross-site requests; it is separate from your agent's provider login and the OpenAI key used for synthesis and optional vault field extraction. OAuth does not expose that API key.
 
 MACE must run on the same machine as the MCP client process. `127.0.0.1` inside SSH, a container, or a cloud agent refers to that environment. MACE remains loopback-only: hosted ChatGPT Work and Claude web connectors cannot reach it directly. OAuth adds browser approval, not a public endpoint or relay. Claude Cowork's plugin setup is also separate from the legacy Claude Desktop configuration below.
 
@@ -175,8 +175,8 @@ Create a separate client token in **Settings & agents → Agent connections → 
 - **Only read-only is offered:** the client requested only `mace:read`. Request both scopes and authorize a new connection for write access.
 - **401 / refresh rejected:** reconnect after owner revocation, expiry, or refresh-token reuse. In manual-token mode, verify the Bearer prefix and token value instead.
 - **Invalid target:** use the exact endpoint from MACE Settings as the MCP URL and OAuth resource. Don't switch between localhost aliases mid-authorization.
-- **403:** check write permission, project state, and browser pairing. Unrecognized Host headers and cross-origin browser requests are rejected.
+- **403:** check write permission, project state, and the local browser session. Unrecognized Host headers and cross-origin browser requests are rejected.
 - **Tools unused:** explicitly ask the agent to use MACE, approve tool access in that client, and start a fresh session after configuration changes.
 - **Synthesis provider error:** configure MACE's OpenAI settings separately; successful OAuth does not grant model API access.
 
-Client recipes were checked against upstream documentation on 2026-10-30. Automated tests exercise MACE's HTTP/MCP OAuth contract and real browser pairing/approval/revocation; they do not establish that every external client has been run against this build.
+Client recipes were checked against upstream documentation on 2026-10-30. Automated tests exercise MACE's HTTP/MCP OAuth contract and real browser startup/approval/revocation; they do not establish that every external client has been run against this build.

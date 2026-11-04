@@ -1,6 +1,5 @@
 import argparse
 import os
-import socket
 import sys
 from pathlib import Path
 
@@ -22,20 +21,8 @@ def main():
     serve.add_argument("--host", default="127.0.0.1", choices=["127.0.0.1", "::1"])
     serve.add_argument("--port", type=int, default=7820)
     serve.add_argument("--data-dir", type=Path, default=default_data_dir())
-    pair = commands.add_parser("pair", help="Print a fresh short-lived browser pairing code")
-    pair.add_argument("--data-dir", type=Path, default=default_data_dir())
     args = parser.parse_args()
     data_dir = args.data_dir.expanduser().resolve()
-    if args.command == "pair":
-        try:
-            with socket.socket(socket.AF_UNIX) as sock:
-                sock.settimeout(3)
-                sock.connect(str(data_dir / "control.sock"))
-                sock.sendall(b"pair\n")
-                print(sock.recv(256).decode().strip())
-        except OSError:
-            parser.error("MACE is not running at this data directory.")
-        return
     if not 1 <= args.port <= 65535:
         parser.error("Port must be 1–65535.")
     if any((p / ".git").exists() for p in [data_dir, *data_dir.parents]):

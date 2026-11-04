@@ -1,6 +1,6 @@
 # Implementation notes
 
-MACE is one FastAPI process with a React/TypeScript UI and the official MCP Python SDK mounted at `/mcp`. HTTP and MCP share application policy and storage through `Service`. Browser administration requires a paired owner session; MCP clients connect through paired-browser OAuth or manual client tokens, with read-only or explicitly approved write access. Knowledge lookups are project-scoped; the encrypted vault belongs to the local owner independently of projects. No agent request accepts a host filesystem path.
+MACE is one FastAPI process with a React/TypeScript UI and the official MCP Python SDK mounted at `/mcp`. HTTP and MCP share application policy and storage through `Service`. Browser administration uses an automatically established localhost session with CSRF protection; MCP clients connect through explicitly approved OAuth or manual client tokens, with read-only or explicitly approved write access. Knowledge lookups are project-scoped; named encrypted vaults belong to the local owner independently of projects. No agent request accepts a host filesystem path.
 
 ## Durable files and operational state
 
@@ -9,8 +9,8 @@ MACE is one FastAPI process with a React/TypeScript UI and the official MCP Pyth
   settings.json              model and budgets
   secrets.json               optional saved OpenAI key (0600)
   state.sqlite               jobs, retry receipts, OAuth grants/credentials, browser sessions, clients, derived pages/FTS/links
-  control.sock               owner-only local pairing control
-  vault/encrypted.json       opaque browser-encrypted vault snapshot (outside projects)
+  vault/<opaque-id>.json     plaintext name plus browser-encrypted envelope
+  vault/encrypted.json       legacy vault, automatically shown as Personal
   projects/<uuid>/
     project.json
     wiki/index.md
@@ -43,9 +43,9 @@ A service crash after publication but before job completion is reconciled using 
 
 `OAuth` provides the authorization-server storage and owner approval; the installed MCP SDK handles authorization request validation, client authentication, PKCE verification, and standard token responses. The SDK's resource-server middleware verifies tokens and resource binding. MACE's outer boundary also maps each request to the existing per-connection principal, so write policy and attribution are shared by manual and OAuth clients. OAuth grants never map to the owner administration principal.
 
-Public local metadata and `/register`, `/authorize`, `/token`, and `/revoke` endpoints support dynamic registration, authorization code with S256 PKCE, refresh rotation, and revocation. Authorize redirects to the normal UI with a ten-minute pending approval. Pairing establishes the owner session; the protected decision API additionally checks CSRF and requires an explicit allow/deny. Grants default to read-only and cannot exceed the scopes originally requested. The exact resource URL is persisted with each grant; moving MACE to a different endpoint requires a new approval. Registered HTTPS or loopback HTTP callbacks are validated by the SDK; the resource is always the canonical local `/mcp` URL. Issuer identifiers, including their trailing slash, match metadata and final redirects exactly.
+Public local metadata and `/register`, `/authorize`, `/token`, and `/revoke` endpoints support dynamic registration, authorization code with S256 PKCE, refresh rotation, and revocation. Authorize redirects to the normal UI with a ten-minute pending approval. Opening `/api/session` establishes a local browser session without pairing; the protected decision API additionally checks CSRF and requires an explicit allow/deny. Grants default to read-only and cannot exceed the scopes originally requested. The exact resource URL is persisted with each grant; moving MACE to a different endpoint requires a new approval. Registered HTTPS or loopback HTTP callbacks are validated by the SDK; the resource is always the canonical local `/mcp` URL. Issuer identifiers, including their trailing slash, match metadata and final redirects exactly.
 
-Codes expire after two minutes and are consumed transactionally. Access tokens expire after fifteen minutes. Refresh tokens expire after thirty days, rotate transactionally, cannot expand scopes, and retain spent hashes until expiry to detect replay. Reuse revokes the entire grant. Settings revocation invalidates both kinds immediately. Tokens/grants and owner browser sessions survive restart. Browser sessions persist only a token hash, CSRF value, and wall-clock expiry in SQLite. The HttpOnly, SameSite=Strict cookie and server expiry last one year and renew together on `/api/session` when the workspace opens; ordinary API requests only validate the session. Disconnect deletes the stored session and clears its cookie, so even replaying an old cookie fails after restart. Expired sessions are pruned on startup and new pairing. Remembered browsers still explicitly approve each new OAuth connection. Sessions from the old in-memory implementation require one last pairing after upgrade. Expired ephemeral records are pruned during registration, authorization, and token issuance. OAuth request bodies are capped at 64 KiB; registrations and pending approvals are bounded. Client names are untrusted display strings and callbacks are shown before approval.
+Codes expire after two minutes and are consumed transactionally. Access tokens expire after fifteen minutes. Refresh tokens expire after thirty days, rotate transactionally, cannot expand scopes, and retain spent hashes until expiry to detect replay. Reuse revokes the entire grant. Settings revocation invalidates both kinds immediately. Tokens/grants and owner browser sessions survive restart. Browser sessions persist only a token hash, CSRF value, and wall-clock expiry in SQLite. The HttpOnly, SameSite=Strict cookie and server expiry last one year and renew together on `/api/session` when the workspace opens; ordinary API requests only validate the session. Resetting a browser session deletes it and clears its cookie, so replaying it fails for protected APIs. Opening `/api/session` establishes a fresh session automatically. Expired sessions are pruned on startup and session creation. Every new OAuth connection still requires explicit consent. Fetch Metadata checks reject cross-site and same-site requests to browser APIs, in addition to exact Origin and Host validation. Expired ephemeral records are pruned during registration, authorization, and token issuance. OAuth request bodies are capped at 64 KiB; registrations and pending approvals are bounded. Client names are untrusted display strings and callbacks are shown before approval.
 
 This is a single-owner local authorization server. It does not add remote ingress, third-party sign-in, identity assertions, or client-metadata fetching. Current clients use DCR; CIMD-only clients require a future addition. Host/Origin enforcement and loopback binding remain in place.
 
@@ -69,42 +69,56 @@ Native adapters use Python document libraries rather than MarkItDown, which the 
 - Normalized text and synthesis input: up to 100,000 byte-v1 tokens; no silent truncation.
 - URL retrieval: 60 seconds, five redirects, public HTTP(S) ports 80/443, validated numeric DNS destinations, no proxy environment. Requests ask for uncompressed transfer; servers insisting on compression fail explicitly, avoiding decompression amplification.
 - Context: 512–32,000 byte-v1 tokens; stable compact JSON serialization, whole-section fallback, citations retained, explicit truncation. Up to 200 initial search matches/seeds and bounded link expansion; search pagination remains available for larger result sets.
-- MCP: 4 MiB transport request-body cap; larger documents use browser uploads.
-- Vault: 20 MiB per file for storage and agent retrieval, 200 documents, and 64 MiB of encrypted data. Field disclosures are capped at 1 MiB of JSON. Full-file browser deliveries have a separate HTTP allowance for base64 expansion; the MCP inbound request cap does not set the outbound file limit. Approved, uncollected responses share a 64 MiB aggregate JSON budget.
+- MCP: about 26.7 MiB plus metadata for base64-expanded document imports, supporting 20 MiB decoded files.
+- Vaults: at most 32 independently encrypted named vaults; each supports 20 MiB per file, 200 documents, and 64 MiB of encrypted data. Field disclosures are capped at 1 MiB of JSON. Full-file browser deliveries have a separate HTTP allowance for base64 expansion; MCP imports have a matching allowance. Pending imports and approved, uncollected responses share a 64 MiB aggregate JSON budget.
 
 Source/converter limits are configurable through validated `MACE_*` environment variables (see README); synthesis budgets are configurable in Settings. Context scores use FTS title/tag weighting, an exact-title preference, deterministic tie-breaking, and link expansion among current concepts. Captured reference text and generated indexes/logs are excluded from automatic context selection and expansion; a source can still be requested with explicit seed pages or `read_source`. Context packs omit change hashes; `read_page` retains the current hash for conditional writes. Draft/deprecated pages are excluded by default.
 
-## Encrypted vault and agent approvals
+## Named encrypted vaults and transient imports
 
-The [encrypted vault](vault.md) has separate browser-side keys and a ciphertext
-store outside project retrieval. Its two MCP tools request and collect explicit
-owner-approved disclosures, without granting general vault browsing. Plaintext
-disclosures are bounded, expire, and exist only in process memory; vault keys
-remain in the unlocked browser. The vault is excluded from project ingestion,
-search, automatic context, and project/OKF exports.
+Each [vault](vault.md) has independent browser-side encryption, passphrase and
+recovery wrapping, and a ciphertext store outside project retrieval. Owner-visible
+names are plaintext metadata. The legacy snapshot remains readable as Personal.
+New vault snapshots contain `{name, envelope}` and use opaque filenames; each
+write is atomic with SHA-256 optimistic concurrency. Renames/deletion use the same
+revision protection. Each vault has its own in-memory approval epoch; locking or
+mutating one vault preserves other vaults' disclosures. Global session reset
+clears all uncollected disclosures.
 
-`request_vault_access` returns a request ID and `approval_url` constructed from the
-configured local service origin. The URL opens a focused page that pairs the
-browser if necessary, unlocks locally, and asks the owner to select a document and
-approve the exact requested fields or file. Pairing and unlocking are separate
-from consent. Owner-only `GET /api/vault/requests/{id}` returns request metadata
-and status without granting access or exposing an approved plaintext payload.
-Browser mutations require the usual paired session, Origin, and CSRF checks.
+Three MCP tools request access, request import, and collect one-time results.
+Requests bind the requesting client, optional destination vault, purpose, scope,
+and deadline. Approval URLs use the configured local origin, not an incoming
+Host. Browser owner APIs validate local session, Origin, Fetch Metadata, and CSRF.
+Reading request details never approves access or consumes a result. Unlocking
+happens locally and consent remains explicit. The approval page cancels only its
+own in-progress delivery when hidden/closed; completed results survive closing.
 
-Requests expire after five minutes. Approved results can be collected once by
-their requesting connection, within at most 60 seconds. Failures produce specific
-MCP errors; expired plaintext is removed and a small error record is retained for
-up to another 60 seconds. Revocation and process restart invalidate access.
+For web imports, `POST /api/vault/extract-fields` accepts bounded in-memory base64
+input, uses the existing isolated PDF/OCR/document converters, then requests
+structured fields from the configured provider. At most two extractions run at
+once. Conversion uses private temporary files, preferring memory-backed storage
+on Linux; these are cleaned on completion, failure, or cancellation. Results are
+not placed in knowledge jobs, wiki/FTS, or durable staging. The browser reviews
+and edits the fields before encrypting and saving. Provider calls use the same
+budgets and safe error handling as synthesis, with `store=false` and no tools.
 
-The focused page drops its keys and decrypted metadata after a decision while
-preserving the server's collectible result. An interrupted delivery uses a
-request-scoped cancellation without invalidating other approvals. The normal
-Vault screen's global lock clears uncollected approvals. Encrypted backups contain
-the vault's ciphertext and protected keys; transient requests/results are omitted.
+For MCP imports, the calling agent provides extracted fields and file bytes to
+`request_vault_import`. Bounded transient memory holds them while the owner opens
+the approval page. An owner-only endpoint supplies the pending bytes to that page;
+the agent cannot collect them through it. The browser encrypts locally, and one
+locked server operation checks request state, vault binding, epochs, and revision,
+then writes the encrypted snapshot and records a one-time import receipt. No
+additional model call is made. Import payloads are dropped on decision, error,
+expiry, revocation, or shutdown. Receipts contain no document or field data and
+survive locking after successful import.
 
-## Protocol references
-
-- [Pinned OKF v0.2 specification](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/0b87c52c6ef999286c745e19998fdfcd03d5dbee/SPEC.md)
-- [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses)
-- [Official MCP SDK mounting](https://py.sdk.modelcontextprotocol.io/run/asgi/)
-- [Official MCP protocol compatibility](https://py.sdk.modelcontextprotocol.io/protocol-versions/)
+Disclosures likewise exist only in bounded process memory and are requester-bound,
+single-use, and expiring. A five-second janitor runs even with ingestion workers
+disabled. Errors are retained briefly after plaintext removal so MCP agents see
+precise failures. Oversize, missing-field, decryption, and import failures reach
+agents through structured MCP tool errors. Browser callbacks use fixed error codes,
+never local exception messages. All vaults are excluded from ordinary knowledge
+context, search, and project/OKF exports; operational data-directory backups include
+the encrypted snapshots. Passphrases, recovery keys, and decrypted catalogs never
+leave the browser. Explicit model extraction, incoming agent imports, and approved
+disclosures are the plaintext transport exceptions.

@@ -271,13 +271,18 @@ def convert(data, suffix):
     return {"text": text, "warnings": list(dict.fromkeys(warnings)), "converter": "mace-native/0.1.0"}
 
 
-async def extract(data, filename, mime=""):
+async def extract(data, filename, mime="", confidential=False):
     suffix = Path(filename).suffix.lower()
     if suffix not in SUPPORTED:
         suffix = MIMES.get(mime, suffix)
     if suffix not in SUPPORTED:
         raise MaceError("UNSUPPORTED_FORMAT", "Unsupported file format.")
-    with tempfile.TemporaryDirectory(prefix="mace-extract-") as tmp:
+    # Prefer memory-backed conversion for confidential documents on Linux. Other
+    # hosts use a private temporary directory removed on success/failure/cancel.
+    private_dir = (
+        "/dev/shm" if confidential and sys.platform == "linux" and os.access("/dev/shm", os.W_OK) else None
+    )
+    with tempfile.TemporaryDirectory(prefix="mace-extract-", dir=private_dir) as tmp:
         source, output = Path(tmp) / ("input" + suffix), Path(tmp) / "output.json"
         source.write_bytes(data)
         # Never pass provider secrets or client credentials to document parsers.

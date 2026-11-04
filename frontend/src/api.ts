@@ -15,11 +15,13 @@ export async function api<T = any>(
   path: string,
   method = "GET",
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   const form = body instanceof FormData;
   const res = await fetch("/api" + path, {
     method,
     credentials: "same-origin",
+    signal,
     keepalive: path === "/vault/lock",
     headers: {
       ...(body && !form ? { "Content-Type": "application/json" } : {}),

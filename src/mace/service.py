@@ -18,6 +18,8 @@ class Service:
             return self.vault.request(principal, **args)
         if name == "collect_vault_response":
             return self.vault.collect(principal, **args)
+        if name == "request_vault_import":
+            return self.vault.request_import(principal, **args)
         methods = {
             "list_projects": self.store.projects,
             "get_project": self.store.project,

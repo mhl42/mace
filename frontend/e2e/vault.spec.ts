@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -13,18 +12,13 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   const document = "CONFIDENTIAL-PASSPORT-SCAN-CONTENTS";
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  const pairing = execFileSync(
-    "../.venv/bin/mace",
-    ["pair", "--data-dir", process.env.MACE_TEST_DATA!],
-    { encoding: "utf8" },
-  ).trim();
   await page.goto("/");
-  await page.getByLabel("Pairing code").fill(pairing);
-  await page.getByRole("button", { name: "Connect workspace" }).click();
   await page.getByRole("button", { name: "Vault", exact: true }).click();
+  await page.getByRole("button", { name: "New vault", exact: true }).click();
+  await page.getByLabel("Vault name", { exact: true }).fill("Personal");
   const sent: string[] = [];
   page.on("request", (r) => {
-    if (r.url().endsWith("/api/vault") && r.method() === "PUT")
+    if (r.url().includes("/api/vaults") && ["PUT", "POST"].includes(r.method()))
       sent.push(r.postData() || "");
   });
   await page.getByLabel("Vault passphrase", { exact: true }).fill(password);
@@ -38,6 +32,11 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   const recovery = (await page.locator(".vault-secret").textContent())!;
   expect(Buffer.from(recovery, "base64").length).toBe(32);
   await page.getByRole("button", { name: "I saved the recovery key" }).click();
+  const vaultId = await page.getByLabel("Vault", { exact: true }).inputValue();
+  const vaultPath = "/api/vaults/" + vaultId;
+  await page
+    .getByLabel("Extract fields with the configured model", { exact: true })
+    .uncheck();
   await page.getByLabel("Document file", { exact: true }).setInputFiles({
     name: "oversized.pdf",
     mimeType: "application/pdf",
@@ -64,7 +63,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   await expect(
     page.getByRole("heading", { name: "Private passport", exact: true }),
   ).toBeVisible();
-  const snapshot = await (await page.request.get("/api/vault")).json();
+  const snapshot = await (await page.request.get(vaultPath)).json();
   for (const raw of [...sent, JSON.stringify(snapshot)]) {
     for (const secret of [
       password,
@@ -289,7 +288,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   damagedForRead.documents[damagedId].data =
     (ciphertext[0] === "A" ? "B" : "A") + ciphertext.slice(1);
   await page.getByRole("button", { name: "Lock vault", exact: true }).click();
-  await page.route("**/api/vault", async (route) => {
+  await page.route("**" + vaultPath, async (route) => {
     const response = await route.fetch();
     await route.fulfill({
       response,
@@ -301,7 +300,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   await expect(
     page.getByRole("heading", { name: "Private passport", exact: true }),
   ).toBeVisible();
-  await page.unroute("**/api/vault");
+  await page.unroute("**" + vaultPath);
   const damagedRequest = await call("request_vault_access", {
     purpose: "Read damaged scan",
     mode: "document",
@@ -329,9 +328,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   ).toBeVisible();
 
   // Changes to authenticated ciphertext must fail before replacing the current vault.
-  const beforeDamagedRestore = await (
-    await page.request.get("/api/vault")
-  ).json();
+  const beforeDamagedRestore = await (await page.request.get(vaultPath)).json();
   await page.getByText("Encrypted backup and restore", { exact: true }).click();
   const damaged = structuredClone(snapshot.envelope);
   const docId = Object.keys(damaged.documents)[0];
@@ -354,7 +351,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   await expect(page.getByRole("alert")).toContainText(
     "Document authentication failed",
   );
-  expect((await (await page.request.get("/api/vault")).json()).revision).toBe(
+  expect((await (await page.request.get(vaultPath)).json()).revision).toBe(
     beforeDamagedRestore.revision,
   );
   await page
@@ -382,7 +379,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
     page.getByRole("heading", { name: "Private passport", exact: true }),
   ).toBeVisible();
 
-  // Navigate away and back: neither pairing nor navigation remembers the key.
+  // Navigate away and back: navigation never remembers the key.
   await page
     .getByRole("button", { name: "All projects", exact: false })
     .click();
@@ -431,7 +428,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   ).toBeVisible();
   // A malformed outer snapshot still permits restoring a verified backup.
   writeFileSync(
-    join(process.env.MACE_TEST_DATA!, "vault/encrypted.json"),
+    join(process.env.MACE_TEST_DATA!, `vault/${vaultId}.json`),
     "damaged snapshot",
   );
   await page.reload();
@@ -481,25 +478,6 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   );
   approvalPage.on("pageerror", (e) => errors.push(e.message));
   await approvalPage.goto(approvalUrl);
-  await expect(
-    approvalPage.getByText("Pairing does not approve access.", {
-      exact: false,
-    }),
-  ).toBeVisible();
-  expect(
-    (
-      await approvalPage.request.get(
-        `/api/vault/requests/${focusedRequest.structuredContent.request_id}`,
-      )
-    ).status(),
-  ).toBe(401);
-  const approvalPairing = execFileSync(
-    "../.venv/bin/mace",
-    ["pair", "--data-dir", process.env.MACE_TEST_DATA!],
-    { encoding: "utf8" },
-  ).trim();
-  await approvalPage.getByLabel("Pairing code").fill(approvalPairing);
-  await approvalPage.getByRole("button", { name: "Connect workspace" }).click();
   await expect(
     approvalPage.getByRole("heading", { name: "Approve vault access?" }),
   ).toBeVisible();
@@ -592,7 +570,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
     ).isError,
   ).toBe(true);
 
-  // Denial requires no decryption, and a remembered pairing never remembers keys.
+  // Denial requires no decryption, and a local browser session never remembers keys.
   const denyRequest = await call("request_vault_access", {
     purpose: "Read a scan",
     mode: "document",
@@ -663,4 +641,254 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   expect(errors).toEqual([]);
   await page.request.delete("/api/clients/" + agent.id, { headers });
   await page.request.delete("/api/clients/" + other.id, { headers });
+});
+
+test("named vaults isolate passphrases, review model fields, and accept agent imports", async ({
+  page,
+}) => {
+  test.setTimeout(150000);
+  const origin = "http://127.0.0.1:7821";
+  const travelPassword = "separate travel vault passphrase";
+  const workPassword = "separate certificates passphrase";
+  const failures: string[] = [];
+  page.on("pageerror", (e) => failures.push(e.message));
+  await page.goto("/");
+  await expect(page.getByLabel("Pairing code")).toHaveCount(0);
+  await page.getByRole("button", { name: "Vault", exact: true }).click();
+  async function create(name: string, password: string) {
+    await page.getByRole("button", { name: "New vault", exact: true }).click();
+    await page.getByLabel("Vault name", { exact: true }).fill(name);
+    await page.getByLabel("Vault passphrase", { exact: true }).fill(password);
+    await page
+      .getByLabel("Confirm vault passphrase", { exact: true })
+      .fill(password);
+    await page
+      .getByRole("button", { name: "Create vault", exact: true })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Save your recovery key" }),
+    ).toBeVisible({ timeout: 30000 });
+    await page
+      .getByRole("button", { name: "I saved the recovery key" })
+      .click();
+    return await page.getByLabel("Vault", { exact: true }).inputValue();
+  }
+  const travel = await create("Travel", travelPassword);
+  await page.getByLabel("Document file", { exact: true }).setInputFiles({
+    name: "passport.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from(
+      "Passport number UI-PASSPORT-0042. Full name Jane Example.",
+    ),
+  });
+  await page
+    .getByLabel("Document title", { exact: true })
+    .fill("Travel passport");
+  await page
+    .getByRole("button", { name: "Extract fields and review", exact: true })
+    .click();
+  await expect(
+    page.getByLabel("Confidential fields", { exact: true }),
+  ).toHaveValue(/passport_number=UI-PASSPORT-0042/, { timeout: 30000 });
+  await expect(
+    page.getByText("Review the recognized identifier.", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Travel passport", exact: true }),
+  ).toHaveCount(0);
+  await page
+    .getByLabel("Confidential fields", { exact: true })
+    .fill("passport_number=UI-PASSPORT-0043\nfull_name=Jane Example");
+  await page
+    .getByRole("button", { name: "Encrypt and save document", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Travel passport", exact: true }),
+  ).toBeVisible();
+  const certificates = await create("Certificates", workPassword);
+  await page.getByLabel("Vault", { exact: true }).selectOption(travel);
+  await expect(
+    page.getByRole("heading", { name: "Travel passport", exact: true }),
+  ).toHaveCount(0);
+  await page.getByLabel("Vault passphrase", { exact: true }).fill(workPassword);
+  await page.getByRole("button", { name: "Unlock vault", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Could not unlock", {
+    timeout: 30000,
+  });
+  await page
+    .getByLabel("Vault passphrase", { exact: true })
+    .fill(travelPassword);
+  await page.getByRole("button", { name: "Unlock vault", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Travel passport", exact: true }),
+  ).toBeVisible({ timeout: 30000 });
+  // A failed model request leaves the document available for a manual import.
+  await page.getByLabel("Document file", { exact: true }).setInputFiles({
+    name: "manual.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("EXTRACTION_FAILURE_FIXTURE confidential document"),
+  });
+  await page
+    .getByRole("button", { name: "Extract fields and review", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toContainText("Model unavailable", {
+    timeout: 30000,
+  });
+  await page
+    .getByLabel("Extract fields with the configured model", { exact: true })
+    .uncheck();
+  await page
+    .getByRole("button", { name: "Encrypt and save document", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "manual.txt", exact: true }),
+  ).toBeVisible();
+  await page.getByLabel("Vault", { exact: true }).selectOption(certificates);
+  const csrf = (await (await page.request.get("/api/session")).json()).csrf;
+  const headers = { Origin: origin, "X-Mace-CSRF": csrf };
+  const agent = await (
+    await page.request.post("/api/clients", {
+      headers,
+      data: { label: "Vault importer", writable: true },
+    })
+  ).json();
+  async function call(name: string, args: unknown) {
+    const response = await page.request.post("/mcp", {
+      headers: {
+        Authorization: "Bearer " + agent.token,
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-11-25",
+      },
+      data: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      },
+    });
+    expect(response.ok()).toBe(true);
+    const result = (await response.json()).result;
+    expect(result.isError).not.toBe(true);
+    return result.structuredContent;
+  }
+  const requested = await call("request_vault_import", {
+    purpose: "Save professional certificate",
+    filename: "certificate.pdf",
+    title: "Professional certificate",
+    data_base64: Buffer.from("PRIVATE-AGENT-CERTIFICATE-DOCUMENT").toString(
+      "base64",
+    ),
+    fields: { certificate_number: "CERT-UNREVIEWED-08" },
+    vault_name: "Certificates",
+  });
+  const context = await page
+    .context()
+    .browser()!
+    .newContext({ viewport: { width: 390, height: 844 } });
+  const approval = await context.newPage();
+  approval.on("pageerror", (e) => failures.push(e.message));
+  const sent: string[] = [];
+  context.on("request", (r) => {
+    if (r.method() === "POST") sent.push(r.postData() || "");
+  });
+  await approval.goto(requested.approval_url);
+  await expect(
+    approval.getByRole("heading", { name: "Approve document import?" }),
+  ).toBeVisible();
+  await expect(approval.getByLabel("Vault", { exact: true })).toHaveValue(
+    certificates,
+  );
+  await expect(approval.getByLabel("Vault", { exact: true })).toBeDisabled();
+  await approval
+    .getByLabel("Vault passphrase", { exact: true })
+    .fill(workPassword);
+  await approval
+    .getByRole("button", { name: "Unlock vault", exact: true })
+    .click();
+  await expect(
+    approval.getByLabel("Suggested confidential fields", { exact: true }),
+  ).toHaveValue("certificate_number=CERT-UNREVIEWED-08", { timeout: 30000 });
+  expect(
+    (await call("collect_vault_response", { request_id: requested.request_id }))
+      .status,
+  ).toBe("pending");
+  await approval
+    .getByLabel("Suggested confidential fields", { exact: true })
+    .fill("certificate_number=CERT-CORRECTED-09");
+  expect(
+    await approval.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  await approval.screenshot({
+    path: "/tmp/mace-named-vault-import-mobile.png",
+    fullPage: true,
+  });
+  await approval
+    .getByRole("button", { name: "Encrypt and save to vault", exact: true })
+    .click();
+  await expect(approval.getByRole("status")).toContainText(
+    "encrypted and saved",
+  );
+  expect(
+    (await call("collect_vault_response", { request_id: requested.request_id }))
+      .payload,
+  ).toEqual({ imported: true, vault_name: "Certificates" });
+  // Retrieve the owner-corrected field from the same named vault.
+  const access = await call("request_vault_access", {
+    purpose: "Verify qualification",
+    fields: ["certificate_number"],
+    vault_name: "Certificates",
+  });
+  await approval.goto(access.approval_url);
+  await approval
+    .getByLabel("Vault passphrase", { exact: true })
+    .fill(workPassword);
+  await approval
+    .getByRole("button", { name: "Unlock vault", exact: true })
+    .click();
+  await approval
+    .getByLabel("Document to share", { exact: true })
+    .selectOption({ label: "Professional certificate" });
+  await expect(
+    approval.getByText("CERT-CORRECTED-09", { exact: true }),
+  ).toBeVisible();
+  await approval
+    .getByRole("button", { name: "Share requested fields once" })
+    .click();
+  await expect(
+    approval.getByRole("heading", { name: "Vault access approved" }),
+  ).toBeVisible();
+  expect(
+    (await call("collect_vault_response", { request_id: access.request_id }))
+      .payload,
+  ).toEqual({ fields: { certificate_number: "CERT-CORRECTED-09" } });
+  await context.close();
+  for (const body of sent) {
+    expect(body).not.toContain(workPassword);
+    expect(body).not.toContain(travelPassword);
+  }
+  const list = await (await page.request.get("/api/vaults")).json();
+  expect(list.items.some((v: any) => v.name === "Travel")).toBe(true);
+  expect(list.items.some((v: any) => v.name === "Certificates")).toBe(true);
+  function inspect(dir: string) {
+    for (const item of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, item.name);
+      if (item.isDirectory()) inspect(path);
+      else if (item.isFile()) {
+        const bytes = readFileSync(path);
+        for (const secret of [
+          travelPassword,
+          workPassword,
+          "UI-PASSPORT-0043",
+          "CERT-CORRECTED-09",
+          "PRIVATE-AGENT-CERTIFICATE-DOCUMENT",
+        ])
+          expect(bytes.includes(Buffer.from(secret))).toBe(false);
+      }
+    }
+  }
+  inspect(process.env.MACE_TEST_DATA!);
+  await page.request.delete("/api/clients/" + agent.id, { headers });
+  expect(failures).toEqual([]);
 });

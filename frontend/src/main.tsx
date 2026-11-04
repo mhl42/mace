@@ -70,8 +70,7 @@ const freshPage =
   "---\ntype: Concept\ntitle: Untitled concept\ndescription: A short description\ntags: []\n---\n\n# Untitled concept\n\nStart writing here.\n";
 
 function App() {
-  const [paired, setPaired] = useState<boolean | null>(null);
-  const [code, setCode] = useState("");
+  const [connected, setConnected] = useState<boolean | null>(null);
   const [limits, setLimits] = useState({
     max_input_mib: 50,
     batch_items: 20,
@@ -200,19 +199,22 @@ function App() {
     api("/session")
       .then((d) => {
         setCsrf(d.csrf);
-        setPaired(true);
+        setConnected(true);
       })
-      .catch(() => setPaired(false));
+      .catch((e) => {
+        setError(e.message);
+        setConnected(false);
+      });
   }, []);
   useEffect(() => {
-    if (paired && !oauthRequestId && !vaultRequestId)
+    if (connected && !oauthRequestId && !vaultRequestId)
       void run(async () => {
         await refreshProjects();
         setLimits(await api("/limits"));
       });
-  }, [paired, oauthRequestId, vaultRequestId]);
+  }, [connected, oauthRequestId, vaultRequestId]);
   useEffect(() => {
-    if (!paired || !oauthRequestId) return;
+    if (!connected || !oauthRequestId) return;
     let cancelled = false;
     api("/oauth/requests/" + encodeURIComponent(oauthRequestId))
       .then((request) => {
@@ -224,7 +226,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [paired, oauthRequestId]);
+  }, [connected, oauthRequestId]);
   useEffect(() => {
     const listener = (e: BeforeUnloadEvent) => {
       if (dirty) {
@@ -463,77 +465,20 @@ function App() {
     setNotice(`${result.items.length - failures.length} source(s) queued.`);
   }
 
-  if (paired === null)
+  if (connected === null)
     return (
       <main className="pair-shell">
         <p>Opening your knowledge workspace…</p>
       </main>
     );
-  if (!paired)
+  if (!connected)
     return (
       <main className="pair-shell">
-        <div className="pair-card">
-          <img
-            className="pair-logo"
-            src="/assets-ui/brand/mace-logo.svg"
-            alt="MACE"
-            width="180"
-            height="45"
-          />
-          <p className="eyebrow">MULTI-AGENT CONTEXT ENGINE</p>
-          <h1>
-            Your knowledge.
-            <br />
-            Connected.
-          </h1>
-          <p>
-            {oauthRequestId || vaultRequestId
-              ? "Pair this browser to review the agent’s access request. Pairing does not approve access."
-              : "Pair this browser with your local MACE service to get started."}
-          </p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void run(async () => {
-                const d = await api("/pair", "POST", { code });
-                setCsrf(d.csrf);
-                setCode("");
-                setPaired(true);
-              });
-            }}
-          >
-            <label>
-              Pairing code
-              <input
-                autoFocus
-                autoComplete="off"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder="Paste the code from your terminal"
-                required
-              />
-            </label>
-            <button className="primary" disabled={busy}>
-              Connect workspace <ChevronRight size={16} />
-            </button>
-          </form>
-          {error && (
-            <p role="alert" className="error">
-              {error}
-            </p>
-          )}
-          <p className="muted small">
-            Need a new code? Run <code>mace pair</code> on this computer.
-          </p>
-          <p className="muted small">
-            This browser stays paired across MACE restarts. To forget it, use
-            Disconnect this browser in Settings & agents.
-          </p>
-          <div className="local-note">
-            <span className="status-dot" /> Runs on your machine. Your files
-            stay yours.
-          </div>
-        </div>
+        <section className="pair-card">
+          <h1>Workspace unavailable</h1>
+          <p role="alert">{error || "Could not open the local service."}</p>
+          <button onClick={() => location.reload()}>Try again</button>
+        </section>
       </main>
     );
 
@@ -1726,8 +1671,9 @@ function App() {
                 </label>
                 <p id="synthesis-model-help" className="muted small">
                   Choose a model, save settings, then test the saved connection
-                  to confirm your API key has access. This selects MACE’s
-                  synthesis model; connected agents choose their own models.
+                  to confirm your API key has access. This selects MACE’s model
+                  for synthesis and optional vault field extraction; connected
+                  agents choose their own models.
                 </p>
                 <div className="two-columns">
                   <label>
@@ -1936,11 +1882,11 @@ function App() {
                   await api("/logout", "POST");
                   setCsrf("");
                   setNewToken("");
-                  setPaired(false);
+                  location.reload();
                 })
               }
             >
-              Disconnect this browser
+              Reset browser session
             </button>
           </section>
         )}

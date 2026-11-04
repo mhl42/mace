@@ -470,3 +470,225 @@ def test_approved_memory_budget_is_released_and_failures_expire(client, monkeypa
     clock[0] += 61
     vault.prune()
     assert not vault.requests
+
+
+def test_named_vaults_legacy_storage_cas_names_and_deletion(client, envelope):
+    assert client.get("/api/vaults").json()["items"] == []
+    client.put("/api/vault", json={"envelope": envelope})
+    assert client.get("/api/vaults").json()["items"] == [{"id": "default", "name": "Personal"}]
+    created = client.post("/api/vaults", json={"name": "Work", "envelope": envelope})
+    assert created.status_code == 200, created.text
+    work = created.json()
+    path = f"/api/vaults/{work['id']}"
+    assert client.get(path).json()["name"] == "Work"
+    assert client.post("/api/vaults", json={"name": " work ", "envelope": envelope}).status_code == 409
+    assert client.post("/api/vaults", json={"name": " ", "envelope": envelope}).status_code == 400
+    assert client.put(path, json={"envelope": envelope}).status_code == 409
+    assert client.get("/api/vaults/not-an-id").status_code == 404
+    renamed = client.patch(path, json={"name": "Certificates", "expected_revision": work["revision"]}).json()
+    assert renamed["name"] == "Certificates"
+    assert renamed["envelope"] == envelope
+    assert client.delete(path, params={"expected_revision": work["revision"]}).status_code == 409
+    assert Vault(client.app.state.store).list()["items"] == client.get("/api/vaults").json()["items"]
+    assert client.delete(path, params={"expected_revision": renamed["revision"]}).status_code == 200
+    assert client.get(path).status_code == 404
+    assert client.get("/api/vaults/default").json()["envelope"] == envelope
+
+
+def test_named_vault_approval_and_lock_isolation(client, envelope):
+    a = client.post("/api/vaults", json={"name": "Identity", "envelope": envelope}).json()
+    b = client.post("/api/vaults", json={"name": "Certificates", "envelope": envelope}).json()
+    principal, _ = agent(client)
+    vault = client.app.state.service.vault
+
+    def request(name):
+        return vault.request(principal, "Verify", fields=["number"], vault_name=name)["request_id"]
+
+    def approve(request_id, target):
+        return client.post(
+            "/api/vault/requests/" + request_id,
+            json={
+                "allow": True,
+                "epoch": vault.epoch,
+                "vault_id": target["id"],
+                "vault_epoch": target["vault_epoch"],
+                "payload": {"fields": {"number": "007"}},
+            },
+        )
+
+    ra, rb = request("Identity"), request("Certificates")
+    assert approve(ra, a).status_code == 200
+    assert approve(rb, b).status_code == 200
+    client.post("/api/vault/lock", json={"vault_id": a["id"]})
+    with pytest.raises(MaceError) as locked:
+        vault.collect(principal, ra)
+    assert locked.value.code == "VAULT_LOCKED"
+    assert vault.collect(principal, rb)["payload"]["fields"]["number"] == "007"
+    ra = request("Identity")
+    assert approve(ra, a).status_code == 409
+    with pytest.raises(MaceError):
+        vault.collect(principal, ra)
+    ra = request("Identity")
+    assert approve(ra, b).status_code == 400
+    with pytest.raises(MaceError):
+        vault.collect(principal, ra)
+    ra = request("Identity")
+    current = client.get("/api/vaults/" + a["id"]).json()
+    client.delete("/api/vaults/" + a["id"], params={"expected_revision": current["revision"]})
+    with pytest.raises(MaceError) as deleted:
+        vault.collect(principal, ra)
+    assert deleted.value.code == "VAULT_CHANGED"
+
+
+def test_mcp_import_owner_encryption_atomic_commit_and_receipt(client, envelope):
+    target = client.post("/api/vaults", json={"name": "Travel", "envelope": envelope}).json()
+    token = client.post("/api/clients", json={"label": "Importer", "writable": True}).json()["token"]
+
+    def call(name, args):
+        response = client.post(
+            "/mcp",
+            headers={
+                "Authorization": "Bearer " + token,
+                "Accept": "application/json, text/event-stream",
+                "MCP-Protocol-Version": "2025-11-25",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": args},
+            },
+        )
+        assert response.status_code == 200, response.text[:200]
+        return response.json()["result"]
+
+    data = base64.b64encode(b"TRANSIENT-IMPORT-DOCUMENT-PRIVATE").decode()
+    args = {
+        "purpose": "Store passport",
+        "filename": "passport.txt",
+        "data_base64": data,
+        "fields": {"passport_number": "PRIVATE-IMPORT-007"},
+        "vault_name": "Travel",
+    }
+    reader, _ = agent(client)
+    with pytest.raises(MaceError, match="read-only"):
+        client.app.state.service.vault.request_import(reader, **args)
+    requested = call("request_vault_import", args)
+    assert not requested.get("isError"), requested
+    rid = requested["structuredContent"]["request_id"]
+    info = client.get("/api/vault/requests/" + rid).json()
+    assert info["mode"] == "import" and info["vault_id"] == target["id"]
+    assert "data_base64" not in json.dumps(info)
+    assert info["import_preview"]["fields"] == args["fields"]
+    assert call("collect_vault_response", {"request_id": rid})["structuredContent"] == {"status": "pending"}
+    assert client.get("/api/vault/requests/" + rid + "/document").json()["data_base64"] == data
+    for path in client.app.state.store.root.rglob("*"):
+        if path.is_file():
+            assert b"PRIVATE-IMPORT-007" not in path.read_bytes()
+            assert b"TRANSIENT-IMPORT-DOCUMENT-PRIVATE" not in path.read_bytes()
+    decision = {
+        "allow": True,
+        "epoch": info["epoch"],
+        "vault_id": target["id"],
+        "vault_epoch": target["vault_epoch"],
+        "vault_write": {"envelope": envelope, "expected_revision": target["revision"]},
+    }
+    assert client.post("/api/vault/requests/" + rid, json=decision).status_code == 200
+    assert "import_payload" not in client.app.state.service.vault.requests[rid]
+    assert client.post("/api/vault/requests/" + rid, json=decision).status_code == 404
+    client.post("/api/vault/lock", json={"vault_id": target["id"]})
+    receipt = call("collect_vault_response", {"request_id": rid})["structuredContent"]
+    assert receipt == {"status": "approved", "payload": {"imported": True, "vault_name": "Travel"}}
+    assert client.get("/api/vault/requests/" + rid + "/document").status_code == 404
+    assert call("collect_vault_response", {"request_id": rid})["isError"]
+
+
+def test_import_expiry_revocation_capacity_and_safe_failures(client, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr("mace.vault.time.monotonic", lambda: clock[0])
+    token = client.post("/api/clients", json={"label": "Importer", "writable": True}).json()
+    principal = client.app.state.credentials.client(token["token"])
+    vault = client.app.state.service.vault
+    args = {
+        "purpose": "Store",
+        "filename": "id.pdf",
+        "data_base64": encoded(100),
+        "fields": {"name": "CONFIDENTIAL-TEST"},
+    }
+    rid = vault.request_import(principal, **args)["request_id"]
+    clock[0] += 301
+    with pytest.raises(MaceError) as expired:
+        vault.collect(principal, rid)
+    assert expired.value.code == "REQUEST_EXPIRED"
+    assert not vault.requests
+    rid = vault.request_import(principal, **args)["request_id"]
+    vault.decide(rid, False, vault.epoch, error_code="IMPORT_FAILED")
+    assert "import_payload" not in vault.requests[rid]
+    with pytest.raises(MaceError) as failure:
+        vault.collect(principal, rid)
+    assert failure.value.code == "IMPORT_FAILED"
+    monkeypatch.setattr("mace.vault.MAX_PENDING_BYTES", 1)
+    with pytest.raises(MaceError) as capacity:
+        vault.request_import(principal, **args)
+    assert capacity.value.code == "CAPACITY_EXCEEDED"
+    monkeypatch.setattr("mace.vault.MAX_PENDING_BYTES", 64 * 1024 * 1024)
+    rid = vault.request_import(principal, **args)["request_id"]
+    client.delete("/api/clients/" + token["id"])
+    vault.prune()
+    assert rid not in vault.requests
+
+
+def test_legacy_vault_save_preserves_other_named_approvals(client, envelope):
+    client.put("/api/vault", json={"envelope": envelope})
+    personal = client.get("/api/vaults/default").json()
+    work = client.post("/api/vaults", json={"name": "Work", "envelope": envelope}).json()
+    principal, _ = agent(client)
+    vault = client.app.state.service.vault
+    rid = vault.request(principal, "Verify", fields=["number"], vault_name="Work")["request_id"]
+    vault.decide(
+        rid,
+        True,
+        vault.epoch,
+        payload={"fields": {"number": "work number"}},
+        vault_id=work["id"],
+        vault_epoch=work["vault_epoch"],
+    )
+    saved = client.put(
+        "/api/vaults/default", json={"envelope": envelope, "expected_revision": personal["revision"]}
+    )
+    assert saved.status_code == 200, saved.text
+    assert client.get("/api/vaults/default").json()["name"] == "Personal"
+    assert vault.collect(principal, rid)["payload"]["fields"]["number"] == "work number"
+
+
+def test_mcp_document_import_crosses_old_transport_cap(client):
+    token = client.post("/api/clients", json={"label": "Importer", "writable": True}).json()["token"]
+    response = client.post(
+        "/mcp",
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-11-25",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "request_vault_import",
+                "arguments": {
+                    "purpose": "Store larger scan",
+                    "filename": "scan.pdf",
+                    "data_base64": encoded(5 * 1024 * 1024),
+                    "fields": {},
+                },
+            },
+        },
+    )
+    assert response.status_code == 200, response.text[:200]
+    result = response.json()["result"]
+    assert not result.get("isError"), result
+    info = client.get("/api/vault/requests/" + result["structuredContent"]["request_id"]).json()
+    assert info["import_preview"]["size"] == 5 * 1024 * 1024
+    client.post("/api/vault/requests/" + info["id"], json={"allow": False, "epoch": info["epoch"]})
+    assert "import_payload" not in client.app.state.service.vault.requests[info["id"]]

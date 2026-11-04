@@ -1,6 +1,6 @@
 # MACE — Multi-Agent Context Engine
 
-**MVP specification · Implementation baseline · updated 2026-11-03**
+**MVP specification · Implementation baseline · updated 2026-11-04**
 
 **Implementation authorization:** The owner requested implementation on 2026-10-23. The application is now implemented in this repository. See [implementation notes](docs/architecture.md) for concrete dependency versions, conservative byte-v1 budgets, native converter choices, and initial limits, and [validation](docs/validation.md) for tested coverage and remaining release checks. This specification remains the target behavior; implementation does not imply every release acceptance criterion has been independently certified.
 
@@ -20,7 +20,7 @@ The knowledge lives in ordinary Markdown files using the Open Knowledge Format (
 | Hosting | One localhost service serving the UI, application API, and MCP endpoint, with Linux and macOS user-service installers. |
 | Projects | Create, name, rename, archive, export, and restore separate knowledge bases. |
 | Knowledge storage | One portable OKF v0.2 bundle per project; Markdown remains authoritative. |
-| Confidential documents | A separate owner-scoped encrypted vault, browser unlocking, encrypted backups, and explicit one-time agent disclosures. |
+| Confidential documents | Named owner-scoped encrypted vaults with independent passphrases, optional PDF/OCR/model field extraction, encrypted backups, and approved agent imports/disclosures. |
 | Ingestion | File uploads and public HTTP(S) URLs; extraction followed by OpenAI-assisted wiki synthesis. |
 | OpenAI setup | API key and model configured in UI Settings. The key stays server-side. This reflects the clarified requirement: UI, not URL. |
 | Reading and editing | Search, project tree, Markdown reader, citations, backlinks, raw Markdown editor, preview, and conflict handling. Only the current page is stored; page history and restore are omitted. |
@@ -34,15 +34,15 @@ Future work includes multi-user authentication, project roles, cloud/VPS hosting
 
 ## 3. Main user journeys
 
-1. **Set up:** Start MACE, pair the browser with the local service, enter an OpenAI key in Settings, select a synthesis model, and test the connection. Reading and manual editing work without a key.
+1. **Set up:** Start MACE, open the localhost workspace directly, enter an OpenAI key in Settings, select a synthesis model, and test the connection. Reading and manual editing work without a key.
 2. **Create a project:** Enter a name and optional description. MACE assigns an immutable project ID and creates an empty wiki with an index and change log.
 3. **Build knowledge:** Select a project, drop files or paste URLs, and submit. See extraction and synthesis progress, warnings, token usage, and links to the resulting pages.
 4. **Explore:** Browse the wiki tree, search by text/type/tag, follow related concepts and backlinks, and inspect each page's sources.
 5. **Correct:** Edit Markdown and metadata, preview the result, and save. A stale editor receives a conflict rather than overwriting a newer revision.
 6. **Connect agents:** Add the local MCP endpoint using browser-approved OAuth or a manual client token. Agents discover projects, request bounded context, and optionally submit updates.
 7. **Back up or move:** Export the current project and its captured sources. An exported wiki remains readable without MACE or a database.
-8. **Store confidential documents:** Create a vault with a separate passphrase, save the recovery key separately, and upload encrypted documents with optional confidential fields.
-9. **Approve vault access:** An agent requests fields or a document and receives an `approval_url`. Open it, pair the browser if necessary, unlock locally, select a document, and explicitly approve or deny. The agent collects approved information once; the page clears its unlocked state after the decision.
+8. **Store confidential documents:** Create a named vault with its own passphrase and recovery key. Import files, optionally extract fields through PDF/OCR and a configured model, review suggestions, and encrypt/save.
+9. **Approve vault access:** An agent requests fields or a document and receives an `approval_url`. Open it, choose/unlock the named vault locally, select a document, and explicitly approve or deny. The agent collects approved information once; the page clears its unlocked state after the decision.
 
 ## 4. Domain model and project boundaries
 
@@ -83,7 +83,8 @@ Runtime data lives outside the source checkout. This layout illustrates project 
   settings.json                    # Non-secret service settings
   secrets.json                     # Owner-only permissions; never exported
   state.sqlite                     # Durable jobs/client records + rebuildable indexes
-  vault/encrypted.json             # Browser-encrypted vault, outside OKF/project exports
+  vault/<opaque-id>.json           # Plaintext name and browser-encrypted envelope
+  vault/encrypted.json             # Legacy Personal vault, still readable
   projects/<project-id>/
     project.json                   # Name, ID, archive state, timestamps
     wiki/                          # The OKF bundle boundary
@@ -224,7 +225,7 @@ Use the official OpenAI endpoint in the MVP. Provider-neutral application interf
 | Review | Conflicting change sets with before/after/source views; accept, edit, or reject. |
 | Settings | OpenAI key/model/budgets, connection status, service information, and MCP client-token creation/revocation. |
 | Vault | Separate passphrase/recovery unlocking, encrypted document upload and catalog, early size warnings, one-time agent approvals, deletion, and encrypted backup/restore. |
-| Vault approval page | Request-specific URL, browser pairing if needed, local unlocking, document selection, exact disclosure review, and explicit approval/denial. Clear local secrets after a decision. |
+| Vault approval page | Request-specific URL, named-vault selection, local unlocking, document/field review, and explicit import/disclosure approval or denial. Clear local secrets after a decision. |
 
 Permit manual page creation and editing even when OpenAI is unavailable. Rename/move changes the path-based concept ID and must update internal links and source references transactionally. Prefer deprecation over destructive page deletion in the MVP.
 
@@ -242,9 +243,9 @@ Expose `http://127.0.0.1:7820/mcp` using Streamable HTTP. Use the official Pytho
 
 MCP clients authenticate with a local bearer token, separate from the OpenAI key. Each client has an audit label and a read-only or read/write capability. These are local integration credentials for one owner, not a multi-user roles system. Agent writes are an explicit capability selected when creating the token; read-only is the default. Long-running ingestion returns a job ID promptly and uses polling for status.
 
-OAuth connections use authorization code with S256 PKCE and the existing paired browser as the owner login. No external identity account is required. MCP discovery advertises local protected-resource and authorization-server metadata, dynamic client registration, token refresh, and revocation. The owner explicitly approves each connection as read-only (`mace:read`) or, when requested by the client, read/write (`mace:read mace:write`). Agents never gain browser administration access. Existing manually configured client tokens continue to work.
+OAuth connections use authorization code with S256 PKCE and an automatically established local browser session for explicit owner consent. No external identity account is required. MCP discovery advertises local protected-resource and authorization-server metadata, dynamic client registration, token refresh, and revocation. The owner explicitly approves each connection as read-only (`mace:read`) or, when requested by the client, read/write (`mace:read mace:write`). Agents never gain browser administration access. Existing manually configured client tokens continue to work.
 
-OAuth authorization requests expire after ten minutes; codes are single-use and expire after two minutes. Access tokens expire after fifteen minutes. Refresh tokens expire after thirty days and rotate on use; replay revokes the connection. Codes, access tokens, and refresh tokens are stored as hashes. Client registration secrets required by the SDK are kept only in the owner-protected operational database. Grants, refresh credentials, and remembered owner browsers survive restart. Approval requires a paired session and CSRF validation, is single-use, and binds the requested client, redirect URI, resource, and permissions. Remembering the browser does not approve any new OAuth connection automatically. Unknown resources, unsafe callbacks, expired requests, cross-client exchanges, scope escalation, and replay are rejected. Owner Settings lists approved OAuth connections alongside manual client tokens and can revoke either immediately.
+OAuth authorization requests expire after ten minutes; codes are single-use and expire after two minutes. Access tokens expire after fifteen minutes. Refresh tokens expire after thirty days and rotate on use; replay revokes the connection. Codes, access tokens, and refresh tokens are stored as hashes. Client registration secrets required by the SDK are kept only in the owner-protected operational database. Grants, refresh credentials, and remembered owner browsers survive restart. Approval requires a local browser session and CSRF validation, is single-use, and binds the requested client, redirect URI, resource, and permissions. Remembering the browser does not approve any new OAuth connection automatically. Unknown resources, unsafe callbacks, expired requests, cross-client exchanges, scope escalation, and replay are rejected. Owner Settings lists approved OAuth connections alongside manual client tokens and can revoke either immediately.
 
 The initial OAuth implementation supports SDK dynamic registration (public and secret-based clients), not remote client-metadata fetching. It remains loopback-only: OAuth does not add a public listener, relay, cloud account, or multi-user access.
 
@@ -268,10 +269,11 @@ Names and JSON schemas are the application contract. Project collections are pag
 | `cancel_job` | project_id, job_id | Requests cancellation; write capability required. |
 | `create_page` | project_id, concept_id, markdown, idempotency_key | Validated new page; write capability required. |
 | `update_page` | project_id, concept_id, markdown, expected_revision | Conditional update; write capability required. |
-| `request_vault_access` | purpose, mode (`fields` or `document`), optional field names | Expiring request ID, `approval_url`, status, and current limits; no vault browsing or automatic content access. |
-| `collect_vault_response` | request_id | Pending/denied status, one-time approved fields or base64 file, or a specific MCP delivery error. Only the requesting connection may collect it. |
+| `request_vault_access` | purpose, mode (`fields` or `document`), optional field names and known vault_name | Expiring request ID, `approval_url`, status, and current limits; no vault browsing or automatic content access. |
+| `request_vault_import` | purpose, filename, base64 file, agent-extracted fields, optional title/tags/vault_name | Expiring browser approval URL; requires write capability. Owner reviews and encrypts locally. No MACE model call. |
+| `collect_vault_response` | request_id | Pending/denied status, one-time approved fields, base64 file, or import receipt, or a specific MCP delivery error. Only the requesting connection may collect it. |
 
-File upload uses the browser/application API in the MVP. MCP does not accept arbitrary local filesystem paths. Clients cannot manage global secrets or tokens through these tools. Token identity supplies write attribution; a caller cannot claim another human's verification by passing a label. Imported `human:` metadata is displayed as an asserted provenance signal, not authenticated identity or authorization.
+Knowledge file upload uses the browser/application API. Confidential vault imports also accept bounded base64 files through MCP. MCP does not accept arbitrary local filesystem paths. Clients cannot manage global secrets or tokens through these tools. Token identity supplies write attribution; a caller cannot claim another human's verification by passing a label. Imported `human:` metadata is displayed as an asserted provenance signal, not authenticated identity or authorization.
 
 Expose read-only resources such as `mace://projects/{project_id}/index` and `mace://projects/{project_id}/pages/{concept_id}` with appropriate MIME types. Resource and tool reads enforce identical project and credential checks.
 
@@ -283,40 +285,65 @@ Return `project_id`, query, passages, concept IDs, headings, source references, 
 
 Application errors include `PROJECT_NOT_FOUND`, `PAGE_NOT_FOUND`, `VALIDATION_ERROR`, `REVISION_CONFLICT`, `UNSUPPORTED_FORMAT`, `LIMIT_EXCEEDED`, `AUTH_REQUIRED`, `FORBIDDEN`, and `PROVIDER_ERROR`. MCP maps these to structured tool-error results; HTTP endpoints use appropriate status codes. Error bodies never expose credentials or arbitrary host paths.
 
-### 9.4 Encrypted document vault
+### 9.4 Named encrypted document vaults
 
-The vault stores confidential documents independently of the knowledge pipeline.
-Encrypt original bytes and catalog metadata in the browser using authenticated
-encryption. A separate passphrase-derived key and random recovery key independently
-protect the random vault key. Durable backend storage contains only ciphertext and protected
-keys; it cannot decrypt the vault. The passphrase and recovery key never enter
-backend requests, URLs, agent arguments, or model context.
+Support up to 32 named owner-scoped vaults, each with independent random encryption
+keys, passphrase-derived wrapping, and a random recovery key. Names are unique
+ignoring case and remain visible as plaintext metadata. Catalogs, original files,
+filenames, titles, tags, and confidential fields are encrypted in the browser.
+Passphrases, recovery keys, and decrypted catalogs never enter backend requests,
+URLs, agent arguments, or model context. Existing single vaults appear as Personal
+without re-encryption. Selecting another vault drops the prior unlocked state.
 
-Agents request exact fields or a full document. Each request returns an approval
-URL on the configured local service origin. The browser pairs if needed, unlocks
-locally, and requires explicit consent after the owner selects a document and
-reviews the disclosure. Neither browser pairing nor unlocking approves access.
-The focused page clears its keys after a decision; closing the completed page
-preserves the agent's one-time result. Cancelling an active page delivery affects
-only that request.
+Web imports default to optional field extraction: read PDF text or use local OCR,
+then send extracted text through the local API to the configured OpenAI model.
+Use bounded isolated converters, existing model/budget settings, structured output,
+`store=false`, and no tools. Display the transmission behavior before extraction;
+require review/editing before browser encryption and final storage. Suggested fields
+include passport_number, full_name, date_of_birth, nationality, issue_date,
+expiry_date, and certificate_number; never invent missing values. Up to 20 string
+fields use names at most 100 characters and values at most 4096 characters. Allow
+manual fields and storage without a model call, including after extraction failure.
+Conversion temporary directories are private, preferably memory-backed on Linux,
+and cleaned on completion, error, or cancellation. Extraction runs at most twice
+concurrently and never creates knowledge jobs, sources, or durable plaintext.
 
-Requests expire after five minutes. Approved plaintext exists only in process
-memory and can be collected once by the requesting connection, within at most 60
-seconds or the remaining request lifetime. Size, decryption, unavailable-field,
-delivery, lock, and expiry failures produce explicit MCP errors. Revocation and
-restart invalidate access. Ordinary wiki ingestion, search, automatic context,
-and project exports exclude the vault.
+Agents can request exact fields or a complete file, optionally naming a vault
+already known to the user. They cannot discover stored vault content. Request URLs
+use the configured local origin and open without pairing. The browser selects and
+unlocks the requested vault and requires explicit document/field review and consent.
+Unlocking alone grants nothing. After a decision, clear unlocked state; closing a
+completed page preserves the collectible response. Cancelling an active delivery
+affects only that request. Locking or mutating a vault invalidates its uncollected
+disclosures and rejects delayed approvals without affecting other vaults.
 
-Limits are 20 MiB per stored/retrieved document, 200 documents, and 64 MiB of
-encrypted vault data. Browser upload warnings appear before encryption. Full-file
-delivery allows base64 expansion separately; field responses are limited to 1 MiB
-of JSON. At most three requests per connection and 32 overall may be outstanding,
-with a 64 MiB aggregate budget for approved, uncollected response JSON.
+A writable agent may request an import by supplying nonempty base64 file bytes and
+fields extracted with its own capabilities. Hold this payload transiently while
+the owner chooses/unlocks a vault, reviews/edits fields, and explicitly encrypts
+and saves. Make no additional provider call. Validate request state, vault binding,
+approval epochs, and snapshot revision together with atomic encrypted publication.
+Return a one-time import receipt containing no document or field values. Drop
+incoming plaintext on decision, error, expiry, revocation, or shutdown. Successful
+import receipts survive locking because they contain no confidential content.
 
-Encrypted backup restore verifies the catalog and every document before atomic
-replacement, using optimistic concurrency. Deletion affects the current vault,
-not prior backups, downloads, or already-disclosed information. Detailed format,
-recovery, and security boundaries are in the [vault guide](docs/vault.md).
+Requests expire after five minutes; approved responses/receipts are collectible
+once by their requesting connection for at most 60 seconds or the remaining
+request lifetime. Specific MCP errors report size, decryption, unavailable fields,
+delivery/import, lock, revision, capacity, and expiry failures. Revocation and
+restart invalidate access. Knowledge search/context and project exports exclude
+vaults. Explicit model extraction, agent imports, owner downloads, and approved
+disclosures are the plaintext transport exceptions.
+
+Each vault holds 200 documents and 64 MiB encoded encrypted data; stored/retrieved
+files are at most 20 MiB. Warn before encryption for oversized files. Browser and
+MCP requests allow base64 expansion; field disclosures are limited to 1 MiB JSON.
+Allow three outstanding requests per connection and 32 overall, sharing a 64 MiB
+aggregate budget for incoming imports and approved, uncollected response JSON.
+
+Backups are per vault. Verify the catalog and every document before atomic restore,
+with explicit replacement consent and revision protection. Rename and delete use
+revision protection. Deletion affects only current storage, not backups, downloads,
+or already-disclosed copies. See the [vault guide](docs/vault.md).
 
 ## 10. Concurrency, durability, and external edits
 
@@ -354,7 +381,7 @@ Proposed installed interface: `mace serve --host 127.0.0.1 --port 7820 --data-di
 The MVP trusts the local OS account, but not arbitrary websites, source documents, or agent input. Apply these controls at the service boundary:
 
 - Bind only to loopback; refuse non-loopback mode in the MVP. Validate Host and Origin and allow no wildcard CORS. Local MCP follows the transport's [origin, loopback, and authentication guidance](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http).
-- Pair a browser using a short-lived code shown locally, exchanged via POST for an HttpOnly, SameSite=Strict persistent cookie. Store only the session-token hash, CSRF value, and expiry in the owner-protected operational database. Remember pairing across restarts, with a one-year session and matching cookie lifetime renewed when the workspace loads `/api/session`. Disconnecting a browser durably deletes its session and clears its cookie; expired, missing, or unknown sessions require pairing. A different browser profile/site address or cleared cookies also requires pairing. Old in-memory sessions require one final pairing after upgrade. Browser sessions are excluded from project exports. Keep pairing secrets out of URLs; rate-limit attempts. Protect browser mutations against CSRF. Use bearer tokens for agent clients.
+- Open the localhost browser workspace directly without pairing. Automatically establish an HttpOnly, SameSite=Strict session and CSRF token through `/api/session`; persist only the token hash, CSRF value, and one-year expiry. Reuse valid sessions across restarts and create fresh sessions for missing/expired cookies. Reset deletes the old session and cookie; protected APIs reject replay, while a fresh session may be opened locally. Keep sessions out of exports. Enforce loopback binding, exact Host/Origin validation, Fetch Metadata rejection of cross-site/same-site API requests, and CSRF on mutations. Local access trusts the OS account and browser. Agent clients still require bearer credentials.
 - URL fetching permits public HTTP(S) destinations only. Block loopback/private/link-local/metadata destinations, revalidate every redirect, and bind connections to validated DNS results. Disable document-triggered secondary fetches. Apply timeout and byte limits to streamed/decompressed responses.
 - Use generated storage names and path containment checks; reject traversal, absolute host paths, and symlinks escaping a bundle. Archive restore applies the same constraints.
 - Run converters with bounded CPU/memory/time, no macros or executable content, and no implicit network access. Do not enable optional plugins that send content to additional external services.
@@ -390,10 +417,12 @@ The MVP is complete when the following observable outcomes pass:
 19. Missing keys, OpenAI errors, rate limits, network interruption, and low-quality extraction show actionable status without corrupting published knowledge.
 20. On a documented 4-core/8-GiB SSD reference machine with 10,000 pages and up to 100 MiB of normalized text in one project, warm page reads target p95 under 200 ms and ordinary searches under 500 ms. Record measured results; LLM latency is excluded.
 
-21. Vault files and metadata remain encrypted in durable vault storage. Plaintext may leave through owner downloads or explicitly approved agent disclosures; unlock passphrases and recovery keys never enter backend requests or URLs.
-22. Vault approval URLs require paired-owner access, local unlocking, document selection, and explicit consent. Opening a link, pairing, or unlocking alone grants no disclosure; a completed page can close without revoking the collectible result.
+21. Vault files and confidential metadata remain encrypted in durable storage; vault names are visible plaintext. Model extraction and agent imports use transient plaintext, while owner downloads and approved disclosures leave vault protection. Unlock passphrases and recovery keys never enter backend requests or URLs.
+22. Vault approval URLs open locally and require vault selection/unlocking, exact document/field review, and explicit consent. Opening or unlocking grants nothing. Completed pages can close without revoking collection.
 23. File-size warnings appear before upload. Agent delivery enforces the 20 MiB file limit and reports size, decryption, missing-field, expiry, and other delivery errors through MCP without leaving failed requests pending.
 24. Vault backup/restore, wrong-secret and tamper rejection, requester isolation, one-time collection, revocation, scoped cancellation, and exclusion from project exports are tested.
+
+25. Named vaults have independent passphrases/recovery keys and isolated lock epochs; existing vaults remain readable. Web imports review PDF/OCR/model suggestions before encryption; writable MCP agents can submit their own fields for browser-approved import without another model call.
 
 Use unit tests for storage/format rules and retrieval budgeting, integration tests for persistence/concurrency/MCP, browser tests for the main journeys, and a small reviewed ingestion corpus for extraction and synthesis quality. Mock provider responses for repeatable automated tests; run separately authorized live-model smoke tests before release. Publish measured format support and limitations.
 

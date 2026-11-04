@@ -1,13 +1,30 @@
 import { api } from "./api";
-import { base64, readDocument, type Entry, type Session } from "./vault-crypto";
+import {
+  addDocument,
+  base64,
+  MAX_VAULT,
+  readDocument,
+  unbase64,
+  type Entry,
+  type Session,
+} from "./vault-crypto";
 
 export type AccessRequest = {
   id: string;
   client_id: string;
   client_label: string;
   purpose: string;
-  mode: "fields" | "document";
+  mode: "fields" | "document" | "import";
   fields: string[];
+  vault_id?: string;
+  vault_name?: string;
+  import_preview?: {
+    filename: string;
+    title: string;
+    tags: string;
+    size: number;
+    fields: Record<string, string>;
+  };
 };
 export type Requests = {
   epoch: number;
@@ -45,6 +62,7 @@ export async function sendVaultDecision({
   epoch,
   maxFile,
   check,
+  importFields,
 }: {
   request: AccessRequest;
   allow: boolean;
@@ -53,10 +71,44 @@ export async function sendVaultDecision({
   epoch: number;
   maxFile: number;
   check: () => void;
+  importFields?: Record<string, string>;
 }) {
   try {
     let payload: Record<string, unknown> | undefined;
-    if (allow) {
+    let vaultWrite:
+      | { envelope: Session["envelope"]; expected_revision: string | null }
+      | undefined;
+    if (allow && request.mode === "import") {
+      if (!session?.vaultId) throw new Error("Choose and unlock a vault.");
+      const source = await api<{
+        filename: string;
+        title: string;
+        tags: string;
+        fields: Record<string, string>;
+        data_base64: string;
+      }>("/vault/requests/" + request.id + "/document");
+      check();
+      const bytes = unbase64(source.data_base64);
+      try {
+        const next = await addDocument(
+          session,
+          bytes,
+          source.filename,
+          source.title,
+          source.tags,
+          importFields || source.fields,
+          check,
+        );
+        if (JSON.stringify(next.envelope).length > MAX_VAULT)
+          throw new Error("Vault capacity is 64 MiB of encrypted data.");
+        vaultWrite = {
+          envelope: next.envelope,
+          expected_revision: session.revision,
+        };
+      } finally {
+        bytes.fill(0);
+      }
+    } else if (allow) {
       if (!session || !entry)
         throw new DeliveryError(
           "DOCUMENT_UNAVAILABLE",
@@ -104,7 +156,11 @@ export async function sendVaultDecision({
     await api("/vault/requests/" + request.id, "POST", {
       allow,
       epoch,
+      ...(allow && session?.vaultId
+        ? { vault_id: session.vaultId, vault_epoch: session.vaultEpoch }
+        : {}),
       ...(payload ? { payload } : {}),
+      ...(vaultWrite ? { vault_write: vaultWrite } : {}),
     });
     check();
   } catch (failure) {
@@ -115,7 +171,7 @@ export async function sendVaultDecision({
     await api("/vault/requests/" + request.id, "POST", {
       allow: false,
       epoch,
-      error_code: code,
+      error_code: request.mode === "import" ? "IMPORT_FAILED" : code,
     }).catch(() => {});
     check();
     throw failure;

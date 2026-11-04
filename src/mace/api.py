@@ -1,6 +1,5 @@
 import asyncio
 import hmac
-import os
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -24,20 +23,22 @@ from .provider import OpenAIProvider
 from .service import Service
 from .store import Store
 from .util import safe_path
-from .vault import MAX_DISCLOSURE, MAX_VAULT, Decision, Lock, VaultWrite
+from .vault import MAX_DISCLOSURE, MAX_VAULT, Decision, Lock, VaultCreate, VaultRename, VaultWrite
+from .vault_fields import FieldExtractor
 
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class Pair(StrictModel):
-    code: str = Field(max_length=100)
-
-
 class ProjectCreate(StrictModel):
     name: str
     description: str = ""
+
+
+class FieldInput(StrictModel):
+    filename: str = Field(min_length=1, max_length=255)
+    data_base64: str = Field(max_length=MAX_DISCLOSURE)
 
 
 class ProjectUpdate(StrictModel):
@@ -134,6 +135,8 @@ class Boundary:
             origin = headers.get("origin")
             if origin and origin != "http://" + headers["host"]:
                 raise MaceError("FORBIDDEN", "Cross-origin requests are forbidden.", 403)
+            if path.startswith("/api") and headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+                raise MaceError("FORBIDDEN", "Open the workspace directly on this computer.", 403)
             if method not in ("GET", "HEAD", "OPTIONS") and path.startswith("/api") and not origin:
                 raise MaceError("FORBIDDEN", "Browser mutations require the same-origin Origin header.", 403)
             principal = None
@@ -144,12 +147,12 @@ class Boundary:
                         "AUTH_REQUIRED", "Connect with OAuth or a client token from Settings.", 401
                     )
                 principal = self.oauth.principal(auth[7:])
-            elif path.startswith("/api") and path not in ("/api/pair", "/api/health"):
+            elif path.startswith("/api") and path not in ("/api/session", "/api/health"):
                 request = Request(scope)
                 session = request.cookies.get("mace_session", "")
                 csrf = self.credentials.session(session)
                 if not csrf:
-                    raise MaceError("AUTH_REQUIRED", "Pair this browser with the local service.", 401)
+                    raise MaceError("AUTH_REQUIRED", "Reload the local workspace to open a session.", 401)
                 if method not in ("GET", "HEAD", "OPTIONS") and not hmac.compare_digest(
                     headers.get("x-mace-csrf", ""), csrf
                 ):
@@ -166,8 +169,12 @@ class Boundary:
                     received += len(message.get("body", b""))
                     if path in ("/authorize", "/token", "/register", "/revoke"):
                         limit = 65536
-                    elif path == "/api/vault":
-                        limit = MAX_VAULT + 1024
+                    elif (
+                        path == "/api/vault"
+                        or path.startswith("/api/vaults")
+                        or path.startswith("/api/vault/requests/")
+                    ):
+                        limit = MAX_VAULT + 65536
                     elif path.startswith("/api/vault/"):
                         limit = MAX_DISCLOSURE + 65536
                     else:
@@ -201,7 +208,10 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
     service = Service(store, jobs, origin)
     vault = service.vault
     mcp = build_mcp(service, oauth)
-    mcp_app = mcp.streamable_http_app(stateless_http=True, json_response=True, host=host)
+    mcp_app = mcp.streamable_http_app(
+        stateless_http=True, json_response=True, host=host, max_request_body_size=MAX_DISCLOSURE + 128 * 1024
+    )
+    field_extractor = FieldExtractor(provider)
 
     async def watcher():
         while True:
@@ -223,26 +233,12 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
             await asyncio.sleep(5)
             await asyncio.to_thread(vault.prune)
 
-    async def local_pair(reader, writer):
-        try:
-            command = await asyncio.wait_for(reader.readline(), 2)
-            if command == b"pair\n":
-                writer.write((credentials.new_pairing_code() + "\n").encode())
-                await writer.drain()
-        finally:
-            writer.close()
-            await writer.wait_closed()
-
     @asynccontextmanager
     async def lifespan(app):
         tasks = []
-        socket_path = store.root / "control.sock"
-        socket_path.unlink(missing_ok=True)
-        server = await asyncio.start_unix_server(local_pair, path=socket_path, limit=128)
-        os.chmod(socket_path, 0o600)
         if announce:
             print(
-                f"Open http://{'[::1]' if host == '::1' else host}:{port}\nNew browser pairing code (10 minutes): {credentials.pairing_code}",
+                f"Open http://{'[::1]' if host == '::1' else host}:{port}",
                 flush=True,
             )
         try:
@@ -255,9 +251,6 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            server.close()
-            await server.wait_closed()
-            socket_path.unlink(missing_ok=True)
             vault.requests.clear()
             store.close()
 
@@ -304,16 +297,12 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
         )
         return response
 
-    @app.post("/api/pair")
-    def pair(data: Pair):
-        return browser_response(*credentials.pair(data.code))
-
     @app.get("/api/session")
     def session(request: Request):
         token = request.cookies.get("mace_session", "")
         csrf = credentials.session(token, remember=True)
         if not csrf:
-            raise MaceError("AUTH_REQUIRED", "Pair this browser with the local service.", 401)
+            return browser_response(*credentials.browser_session())
         return browser_response(token, csrf)
 
     @app.post("/api/logout")
@@ -332,11 +321,41 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
     def vault_write(data: VaultWrite):
         return vault.write(data.envelope, data.expected_revision)
 
+    @app.get("/api/vaults")
+    def vaults():
+        return vault.list()
+
+    @app.post("/api/vaults")
+    def vault_create(data: VaultCreate):
+        return vault.create(data.name, data.envelope)
+
+    @app.get("/api/vaults/{vault_id}")
+    def named_vault_read(vault_id: str):
+        return vault.snapshot(vault_id)
+
+    @app.put("/api/vaults/{vault_id}")
+    def named_vault_write(vault_id: str, data: VaultWrite):
+        current = vault.snapshot(vault_id)
+        return vault.write(data.envelope, data.expected_revision, vault_id, current["name"])
+
+    @app.patch("/api/vaults/{vault_id}")
+    def vault_rename(vault_id: str, data: VaultRename):
+        return vault.rename(vault_id, **data.model_dump())
+
+    @app.delete("/api/vaults/{vault_id}")
+    def vault_remove(vault_id: str, expected_revision: str):
+        return vault.remove(vault_id, expected_revision)
+
+    @app.post("/api/vault/extract-fields")
+    async def vault_extract_fields(data: FieldInput):
+        return await field_extractor.run(data.filename, data.data_base64)
+
     @app.post("/api/vault/lock")
     def vault_lock(data: Lock | None = None):
         return vault.clear_disclosures(
             request_id=data.request_id if data else None,
             request_only=data.request_only if data else False,
+            vault_id=data.vault_id if data else None,
         )
 
     @app.get("/api/vault/requests")
@@ -346,6 +365,10 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
     @app.get("/api/vault/requests/{request_id}")
     def vault_approval(request_id: str):
         return vault.approval(request_id)
+
+    @app.get("/api/vault/requests/{request_id}/document")
+    def vault_import_document(request_id: str):
+        return vault.import_document(request_id)
 
     @app.post("/api/vault/requests/{request_id}")
     def vault_decide(request_id: str, data: Decision):

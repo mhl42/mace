@@ -1,4 +1,4 @@
-"""Single-owner OAuth: SDK protocol handlers, paired-browser consent, opaque credentials."""
+"""Single-owner OAuth: SDK protocol handlers, local browser consent, opaque credentials."""
 
 import hashlib
 import json

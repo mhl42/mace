@@ -5,8 +5,8 @@ Select or create a project first. MACE has three distinct ways to add content: s
 For passports, certificates, and confidential documents, use the separate
 **Vault**. It encrypts files and metadata in the browser, supports documents up to
 20 MiB, and lets you approve individual agent disclosures through an
-`approval_url`. Vault files do not enter this ingestion, extraction, or synthesis
-pipeline. See the [vault guide](vault.md).
+`approval_url`. Vault files do not enter the project ingestion and synthesis
+pipeline. Vault imports can optionally reuse PDF/OCR converters and the configured model to suggest fields, without creating knowledge jobs. Agents can supply their own extracted fields through browser-approved vault imports. See the [vault guide](vault.md).
 
 ## Choose a workflow
 
@@ -16,6 +16,7 @@ pipeline. See the [vault guide](vault.md).
 | Public web page or downloadable document | Add knowledge → Capture public URLs | `ingest_url` | Yes, for synthesis |
 | Notes, pasted text, or agent-captured evidence | Add knowledge → paste text → Synthesize text | `ingest_text` | Yes, for synthesis |
 | Finished knowledge page | Knowledge wiki → Create page / edit an existing page | `create_page` / `update_page` | No |
+| Confidential document | Vault → extract/review fields → encrypt/save, or manual import | `request_vault_import` with fields extracted by the calling agent; owner approval required | Optional for web field extraction; no extra MACE model call for agent imports |
 | Existing OKF or full MACE project ZIP | All projects → Import bundle | No project-import tool | No |
 
 The synthesis dropdown selects the model used by **MACE**, independently of the connected agent's model. Source ingestion requires MACE's OpenAI API key and model. In **Settings & agents**, choose a model, save settings, then use **Test saved connection**; the test makes a small billable call. The dropdown is a curated list, not a live account-access check. Existing saved model IDs remain selectable even if they are outside the list. See the official model pages for [GPT-5.6 Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra), [GPT-5.4 Mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini), and [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra).
