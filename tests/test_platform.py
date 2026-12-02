@@ -1,6 +1,7 @@
 """Platform branches plus installer output; native isolation is tested in boundaries."""
 
 import importlib.util
+import os
 import plistlib
 import subprocess
 import sys
@@ -149,3 +150,15 @@ def test_only_the_announced_service_opens_pages_and_obeys_the_setting(monkeypatc
     app.state.credentials.save_settings(open_vault_requests=False)
     vault.opener("page-2")
     assert opened == ["page-1"]
+
+
+def test_ocr_program_directory_stays_readable_beside_private_data(monkeypatch, tmp_path):
+    program = tmp_path / "case" / "tesseract"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n")
+    program.chmod(0o700)
+    monkeypatch.setenv("PATH", str(program.parent))
+    # The program's prefix also holds private data, so the prefix as a whole stays closed.
+    paths = extract.runtime_paths([os.path.realpath(tmp_path / "other" / "data")])
+    assert os.path.realpath(program.parent) in paths
+    assert os.path.realpath(tmp_path) not in paths

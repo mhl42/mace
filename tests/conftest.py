@@ -1,8 +1,16 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from mace import extract
 from mace.api import create_app
 from mace.store import Store
+
+
+@pytest.fixture(autouse=True)
+def converter_private_paths(monkeypatch):
+    # A service has one data directory. Without this, each test's store stays private for
+    # all later tests, and a test tool beside those stores becomes unreadable to converters.
+    monkeypatch.setattr(extract, "PRIVATE_PATHS", set())
 
 
 @pytest.fixture

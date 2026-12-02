@@ -85,7 +85,10 @@ def runtime_paths(private):
     }
     tesseract = shutil.which("tesseract")
     if tesseract:
-        paths.add(str(Path(os.path.realpath(tesseract)).parent.parent))
+        # The prefix holds libraries and language data. It is dropped below when it also
+        # holds private data, so the directory of the program itself is listed separately.
+        program = Path(os.path.realpath(tesseract))
+        paths.update({str(program.parent), str(program.parent.parent)})
     resolved = {os.path.realpath(p) for p in paths}
     # Never re-open a complete private directory because a tool is installed at its top level.
     return sorted(p for p in resolved if not any(Path(q).is_relative_to(p) for q in private))
