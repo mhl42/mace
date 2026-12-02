@@ -1,8 +1,22 @@
 import { expect, test } from "@playwright/test";
 import { createHash } from "node:crypto";
+import { pairContext, pairingCode } from "./pairing";
 
-async function openWorkspace(page: any) {
+// The first journey and the OAuth journey pair through the screen. The others start paired.
+async function openWorkspace(page: any, throughScreen = false) {
+  if (!throughScreen) await pairContext(page.context());
   await page.goto("/");
+  if (throughScreen) {
+    await expect(
+      page.getByText("Type the code yourself", { exact: false }),
+    ).toBeVisible();
+    expect((await page.request.get("/api/projects")).status()).toBe(401);
+    await page.getByLabel("Pairing code").fill("not-the-code");
+    await page.getByRole("button", { name: "Connect workspace" }).click();
+    await expect(page.getByRole("alert")).toContainText("mace pair");
+    await page.getByLabel("Pairing code").fill(pairingCode());
+    await page.getByRole("button", { name: "Connect workspace" }).click();
+  }
   await expect(
     page.getByRole("heading", { name: "Knowledge starts here." }),
   ).toBeVisible();
@@ -18,12 +32,12 @@ async function openWorkspace(page: any) {
     .toBe(true);
 }
 
-test("open localhost, create, edit, search, ingestion, and agent settings", async ({
+test("pair, create, edit, search, ingestion, and agent settings", async ({
   page,
 }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await openWorkspace(page);
+  await openWorkspace(page, true);
   await page.getByRole("button", { name: "New project", exact: true }).click();
   await page.getByLabel("Project name").fill("Release knowledge");
   await page
@@ -300,6 +314,23 @@ test("model selection persists and keeps a previously configured model available
       page.getByRole("heading", { name, exact: true }),
     ).toBeVisible();
   }
+  // The owner can stop MACE from opening vault approval pages by itself.
+  const autoOpen = page.getByLabel("Open the approval page in my browser", {
+    exact: false,
+  });
+  await expect(autoOpen).toBeChecked();
+  // The switch changes when the server confirms, so click and then wait.
+  await autoOpen.click();
+  await expect(autoOpen).not.toBeChecked();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Settings saved." }),
+  ).toBeVisible();
+  expect(
+    (await (await page.request.get("/api/settings")).json())
+      .open_vault_requests,
+  ).toBe(false);
+  await autoOpen.click();
+  await expect(autoOpen).toBeChecked();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(
     await page.evaluate(
@@ -312,7 +343,7 @@ test("model selection persists and keeps a previously configured model available
   });
 });
 
-test("OAuth opens locally, asks for consent, and creates a revocable connection", async ({
+test("OAuth pairs locally, asks for consent, and creates a revocable connection", async ({
   page,
 }) => {
   const origin = "http://127.0.0.1:7821";
@@ -344,6 +375,11 @@ test("OAuth opens locally, asks for consent, and creates a revocable connection"
   });
   expect(authorization.status()).toBe(302);
   await page.goto(authorization.headers().location);
+  await expect(
+    page.getByText("Pairing does not approve access.", { exact: false }),
+  ).toBeVisible();
+  await page.getByLabel("Pairing code").fill(pairingCode());
+  await page.getByRole("button", { name: "Connect workspace" }).click();
   await expect(
     page.getByRole("heading", { name: "Allow access to MACE?" }),
   ).toBeVisible();

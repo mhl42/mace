@@ -71,6 +71,8 @@ const freshPage =
 
 function App() {
   const [connected, setConnected] = useState<boolean | null>(null);
+  const [needsPairing, setNeedsPairing] = useState(false);
+  const [code, setCode] = useState("");
   const [limits, setLimits] = useState({
     max_input_mib: 50,
     batch_items: 20,
@@ -121,6 +123,7 @@ function App() {
     new URLSearchParams(location.search).get("vault_request"),
   );
   const [oauthWritable, setOauthWritable] = useState(false);
+  const [vaultPending, setVaultPending] = useState(0);
   const dirty = editing && draft !== originalDraft;
   const activeProject = useRef<string | null>(null);
   const pageRequest = useRef(0);
@@ -202,7 +205,10 @@ function App() {
         setConnected(true);
       })
       .catch((e) => {
-        setError(e.message);
+        // An unpaired browser is the normal first state, not a failure.
+        if (e instanceof ApiError && e.code === "AUTH_REQUIRED")
+          setNeedsPairing(true);
+        else setError(e.message);
         setConnected(false);
       });
   }, []);
@@ -212,6 +218,23 @@ function App() {
         await refreshProjects();
         setLimits(await api("/limits"));
       });
+  }, [connected, oauthRequestId, vaultRequestId]);
+  useEffect(() => {
+    // Agents get no approval link, so the workspace itself must show that a request waits.
+    if (!connected || oauthRequestId || vaultRequestId) return;
+    let cancelled = false;
+    const poll = () =>
+      void api("/vault/requests")
+        .then((d) => {
+          if (!cancelled) setVaultPending(d.items.length);
+        })
+        .catch(() => {});
+    poll();
+    const timer = setInterval(poll, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [connected, oauthRequestId, vaultRequestId]);
   useEffect(() => {
     if (!connected || !oauthRequestId) return;
@@ -471,6 +494,76 @@ function App() {
         <p>Opening your knowledge workspace…</p>
       </main>
     );
+  if (!connected && needsPairing)
+    return (
+      <main className="pair-shell">
+        <div className="pair-card">
+          <img
+            className="pair-logo"
+            src="/assets-ui/brand/mace-logo.svg"
+            alt="MACE"
+            width="180"
+            height="45"
+          />
+          <p className="eyebrow">MULTI-AGENT CONTEXT ENGINE</p>
+          <h1>
+            Your knowledge.
+            <br />
+            Connected.
+          </h1>
+          <p>
+            {oauthRequestId || vaultRequestId
+              ? "Pair this browser to review the agent’s access request. Pairing does not approve access."
+              : "Pair this browser with your local MACE service to get started."}
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void run(async () => {
+                const d = await api("/pair", "POST", { code: code.trim() });
+                setCsrf(d.csrf);
+                setCode("");
+                setNeedsPairing(false);
+                setConnected(true);
+              });
+            }}
+          >
+            <label>
+              Pairing code
+              <input
+                autoFocus
+                autoComplete="off"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                placeholder="Paste the code from your terminal"
+                required
+              />
+            </label>
+            <button className="primary" disabled={busy}>
+              Connect workspace <ChevronRight size={16} />
+            </button>
+          </form>
+          {error && (
+            <p role="alert" className="error">
+              {error}
+            </p>
+          )}
+          <p className="muted small">
+            Need a new code? Run <code>mace pair</code> on this computer. Type
+            the code yourself; do not give it to an agent. Before you type it,
+            check that the address bar shows your MACE address.
+          </p>
+          <p className="muted small">
+            This browser stays paired across MACE restarts. To forget it, use
+            Disconnect this browser in Settings & agents.
+          </p>
+          <div className="local-note">
+            <span className="status-dot" /> Runs on your machine. Your files
+            stay yours.
+          </div>
+        </div>
+      </main>
+    );
   if (!connected)
     return (
       <main className="pair-shell">
@@ -653,6 +746,14 @@ function App() {
           onClick={() => navigate("vault")}
         >
           <LockKeyhole size={18} /> Vault
+          {vaultPending > 0 && (
+            <span
+              className="nav-count pending"
+              aria-label={vaultPending + " pending vault requests"}
+            >
+              {vaultPending}
+            </span>
+          )}
         </button>
         <div className="sidebar-bottom">
           <div className="sidebar-note">
@@ -713,6 +814,15 @@ function App() {
             >
               <X size={16} />
             </button>
+          </div>
+        )}
+        {vaultPending > 0 && view !== "vault" && (
+          <div className="banner request" role="status">
+            <LockKeyhole size={16} />
+            {vaultPending === 1
+              ? "An agent waits for your decision on a vault request."
+              : vaultPending + " agent vault requests wait for your decision."}
+            <button onClick={() => navigate("vault")}>Open Vault</button>
           </div>
         )}
         {busy && (
@@ -1752,6 +1862,40 @@ function App() {
                 </p>
               </form>
             )}
+            {settings && (
+              <section className="panel">
+                <div className="section-heading">
+                  <h2>
+                    <LockKeyhole size={20} /> Vault requests
+                  </h2>
+                </div>
+                <label className="vault-check">
+                  <input
+                    type="checkbox"
+                    checked={settings.open_vault_requests}
+                    disabled={busy}
+                    onChange={(e) =>
+                      void run(async () => {
+                        setSettings(
+                          await api("/settings", "PUT", {
+                            open_vault_requests: e.target.checked,
+                          }),
+                        );
+                        setNotice("Settings saved.");
+                      })
+                    }
+                  />
+                  Open the approval page in my browser when an agent makes a
+                  vault request
+                </label>
+                <p className="muted small">
+                  MACE opens the page itself, at most one page each 10 seconds.
+                  Agents never receive a link. Before you type a passphrase,
+                  check that the address bar shows your MACE address. With this
+                  setting off, find requests under Vault.
+                </p>
+              </section>
+            )}
             <section className="panel">
               <div className="section-heading">
                 <h2>
@@ -1886,7 +2030,7 @@ function App() {
                 })
               }
             >
-              Reset browser session
+              Disconnect this browser
             </button>
           </section>
         )}

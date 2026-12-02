@@ -1,4 +1,5 @@
-"""Bounded, network-denied converter subprocess. No external resources are fetched."""
+"""Bounded converter subprocess: no network, no writes outside its work directory,
+and no reads from the owner's home or the service data directory."""
 
 import asyncio
 import csv
@@ -8,9 +9,11 @@ import io
 import json
 import os
 import posixpath
+import pwd
 import resource
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,6 +23,7 @@ from pathlib import Path
 from .errors import MaceError
 from .limits import CONVERTER_ENV, EXTRACT_SECONDS, PDF_PAGES
 from .util import dumps
+from .zipsafe import read_entry
 
 SUPPORTED = {
     ".txt",
@@ -40,6 +44,7 @@ SUPPORTED = {
     ".tif",
     ".tiff",
 }
+MAX_RENDER_PIXELS = 40_000_000
 MIMES = {
     "text/plain": ".txt",
     "text/markdown": ".md",
@@ -58,7 +63,111 @@ MIMES = {
 }
 
 
-def sandbox_limits():
+# Directories that converters must not read. The service adds its data directory.
+PRIVATE_PATHS = set()
+PRIVATE_ENV = "MACE_CONVERTER_PRIVATE"
+
+
+def private_paths(extra=()):
+    home = pwd.getpwuid(os.getuid()).pw_dir
+    return sorted({os.path.realpath(p) for p in [home, *PRIVATE_PATHS, *extra] if p})
+
+
+def runtime_paths(private):
+    """Read-only locations a converter needs even when they are inside a private directory."""
+    paths = {
+        sys.prefix,
+        sys.exec_prefix,
+        sys.base_prefix,
+        sys.base_exec_prefix,
+        str(Path(os.path.realpath(sys.executable)).parent),
+        str(Path(__file__).resolve().parents[1]),
+    }
+    tesseract = shutil.which("tesseract")
+    if tesseract:
+        paths.add(str(Path(os.path.realpath(tesseract)).parent.parent))
+    resolved = {os.path.realpath(p) for p in paths}
+    # Never re-open a complete private directory because a tool is installed at its top level.
+    return sorted(p for p in resolved if not any(Path(q).is_relative_to(p) for q in private))
+
+
+def landlock(work, private):
+    """Confine filesystem access with Landlock. Returns False when the kernel has no support."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+
+    def call(number, *args):
+        return libc.syscall(ctypes.c_long(number), *args)
+
+    # landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)
+    abi = call(444, ctypes.c_void_p(None), ctypes.c_size_t(0), ctypes.c_uint32(1))
+    if abi < 1:
+        return False
+    execute, write_file, read_file, read_dir = 1 << 0, 1 << 1, 1 << 2, 1 << 3
+    read = execute | read_file | read_dir
+    # remove_dir, remove_file, make_char, make_dir, make_reg, make_sock, make_fifo, make_block, make_sym
+    write = write_file | sum(1 << bit for bit in range(4, 13))
+    file_rights = execute | write_file | read_file
+    if abi >= 2:
+        write |= 1 << 13  # refer
+    if abi >= 3:
+        write |= 1 << 14  # truncate
+        file_rights |= 1 << 14
+    handled = ctypes.c_uint64(read | write)
+    ruleset = call(444, ctypes.byref(handled), ctypes.c_size_t(8), ctypes.c_uint32(0))
+    if ruleset < 0:
+        raise MaceError("EXTRACTION_UNAVAILABLE", "Could not create the converter filesystem policy.")
+
+    class PathBeneath(ctypes.Structure):
+        _pack_ = 1
+        _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
+
+    def allow(path, access, required=False):
+        try:
+            fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+        except OSError:
+            if required:
+                raise MaceError(
+                    "EXTRACTION_UNAVAILABLE", "Could not open the converter work directory."
+                ) from None
+            return
+        try:
+            if not stat.S_ISDIR(os.fstat(fd).st_mode):
+                access &= file_rights
+            rule = PathBeneath(access, fd)
+            # landlock_add_rule(ruleset, LANDLOCK_RULE_PATH_BENEATH, &rule, 0)
+            failed = call(445, ctypes.c_int(ruleset), ctypes.c_int(1), ctypes.byref(rule), ctypes.c_uint32(0))
+            if failed and required:
+                raise MaceError("EXTRACTION_UNAVAILABLE", "Could not configure converter isolation.")
+        finally:
+            os.close(fd)
+
+    try:
+        # Landlock has allow rules only. Allow system trees, and leave out every tree
+        # that holds user data, secrets of other processes, or shared temporary files.
+        hidden = {"proc", "tmp", "run", "dev", "home", "root", "mnt", "media"}
+        hidden |= {Path(p).parts[1] for p in private if len(Path(p).parts) > 1}
+        for name in os.listdir("/"):
+            target = Path(os.path.realpath("/" + name))
+            if name not in hidden and len(target.parts) > 1 and target.parts[1] not in hidden:
+                allow(str(target), read)
+        for path in runtime_paths(private):
+            allow(path, read)
+        allow("/dev", read_file | read_dir)
+        allow("/dev/null", read_file | write_file)
+        for path in ("/proc/self", "/proc/cpuinfo", "/proc/meminfo", "/proc/stat"):
+            allow(path, read_file | read_dir)
+        allow(str(work), read | write, required=True)
+        # prctl(PR_SET_NO_NEW_PRIVS, 1); then landlock_restrict_self(ruleset, 0)
+        if libc.prctl(38, 1, 0, 0, 0) != 0 or call(446, ctypes.c_int(ruleset), ctypes.c_uint32(0)) != 0:
+            raise MaceError("EXTRACTION_UNAVAILABLE", "Kernel denied converter filesystem isolation.")
+    finally:
+        os.close(ruleset)
+    return True
+
+
+def sandbox_limits(work=None):
+    """Apply resource and isolation limits in the converter process. Returns warnings."""
     resource.setrlimit(resource.RLIMIT_CPU, (max(1, EXTRACT_SECONDS - 20), max(1, EXTRACT_SECONDS - 20)))
     # Darwin does not provide Linux's enforceable virtual-address-space limit.
     if sys.platform == "linux":
@@ -67,9 +176,15 @@ def sandbox_limits():
     resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
     if sys.platform == "darwin":
         # Applied before Python starts by converter_command; inherited by OCR.
-        return
+        return []
     if sys.platform != "linux":
         raise MaceError("EXTRACTION_UNAVAILABLE", "Isolated converters require Linux or macOS.")
+    warnings = []
+    private = private_paths(filter(None, os.environ.get(PRIVATE_ENV, "").split(os.pathsep)))
+    if work is not None and not landlock(work, private):
+        warnings.append(
+            "This kernel has no Landlock support. The converter ran without filesystem confinement."
+        )
     # Kernel-enforced network denial inherited by OCR children; fail closed if unavailable.
     library = ctypes.util.find_library("seccomp")
     if not library:
@@ -85,7 +200,24 @@ def sandbox_limits():
     if not ctx:
         raise MaceError("EXTRACTION_UNAVAILABLE", "Could not initialize converter network isolation.")
     try:
-        for name in (b"socket", b"connect", b"bind", b"listen", b"sendto", b"sendmsg", b"socketcall"):
+        for name in (
+            b"socket",
+            b"connect",
+            b"bind",
+            b"listen",
+            b"sendto",
+            b"sendmsg",
+            b"socketcall",
+            # io_uring can open and connect sockets without the system calls above.
+            b"io_uring_setup",
+            b"io_uring_enter",
+            b"io_uring_register",
+            # No access to the memory or descriptors of other processes of this user.
+            b"ptrace",
+            b"process_vm_readv",
+            b"process_vm_writev",
+            b"pidfd_getfd",
+        ):
             nr = lib.seccomp_syscall_resolve_name(name)
             if nr >= 0 and lib.seccomp_rule_add(ctx, 0x00050001, nr, 0) != 0:
                 raise MaceError("EXTRACTION_UNAVAILABLE", "Could not configure converter isolation.")
@@ -93,17 +225,45 @@ def sandbox_limits():
             raise MaceError("EXTRACTION_UNAVAILABLE", "Kernel denied converter isolation.")
     finally:
         lib.seccomp_release(ctx)
+    return warnings
 
 
-def converter_command(command):
+def seatbelt(work):
+    """Seatbelt profile and parameters. Later rules take precedence over earlier ones."""
+    private = sorted({*private_paths(), "/Users", "/Volumes"})
+    readable = [*runtime_paths(private_paths()), os.path.realpath(work)]
+    params = {"WORK": os.path.realpath(work)}
+    params.update({f"PRIVATE{i}": path for i, path in enumerate(private)})
+    params.update({f"READ{i}": path for i, path in enumerate(readable)})
+
+    def subpaths(prefix, count):
+        return " ".join(f'(subpath (param "{prefix}{i}"))' for i in range(count))
+
+    profile = "".join(
+        [
+            "(version 1)(allow default)(deny network*)",
+            "(deny file-write*)",
+            '(allow file-write* (subpath (param "WORK")) (literal "/dev/null") (literal "/dev/dtracehelper"))',
+            f"(deny file-read* {subpaths('PRIVATE', len(private))})",
+            # Path resolution needs metadata of ancestors. Contents and listings stay denied.
+            f"(allow file-read-metadata {subpaths('PRIVATE', len(private))})",
+            f"(allow file-read* {subpaths('READ', len(readable))})",
+        ]
+    )
+    return profile, params
+
+
+def converter_command(command, work):
     if sys.platform == "darwin":
         sandbox = "/usr/bin/sandbox-exec"
         if not os.access(sandbox, os.X_OK):
             raise MaceError(
                 "EXTRACTION_UNAVAILABLE",
-                "macOS document extraction requires /usr/bin/sandbox-exec. Network isolation is unavailable.",
+                "macOS document extraction requires /usr/bin/sandbox-exec. Converter isolation is unavailable.",
             )
-        return [sandbox, "-p", "(version 1)(allow default)(deny network*)", *command]
+        profile, params = seatbelt(work)
+        defines = [item for key, value in params.items() for item in ("-D", f"{key}={value}")]
+        return [sandbox, *defines, "-p", profile, *command]
     if sys.platform != "linux":
         raise MaceError("EXTRACTION_UNAVAILABLE", "Isolated converters require Linux or macOS.")
     return command
@@ -132,6 +292,11 @@ def check_zip(data):
             raise MaceError("LIMIT_EXCEEDED", "Document archive expansion exceeds limits.")
         if any(i.flag_bits & 1 for i in z.infolist()):
             raise MaceError("UNSUPPORTED_FORMAT", "Encrypted documents are unsupported.")
+        # The document libraries read members without a bound. Prove first that every
+        # stream inflates to exactly its declared size.
+        for info in z.infolist():
+            if not info.is_dir():
+                read_entry(data, info, keep=False)
 
 
 def ocr(image, warnings):
@@ -303,7 +468,10 @@ def convert(data, suffix):
 
                 if rendered is None:
                     rendered = pypdfium2.PdfDocument(data)
-                bitmap = rendered[i].render(scale=2)
+                # Page geometry is untrusted. Keep the bitmap inside the image pixel budget.
+                width, height = rendered[i].get_size()
+                scale = min(2.0, (MAX_RENDER_PIXELS / max(1.0, width * height)) ** 0.5)
+                bitmap = rendered[i].render(scale=scale)
                 extracted = ocr(bitmap.to_pil(), warnings)
                 warnings.append(f"Page {i + 1} used OCR; review recognition quality.")
             lines.append(f"# Page {i + 1}\n\n{extracted}")
@@ -313,7 +481,7 @@ def convert(data, suffix):
     elif suffix in (".png", ".jpg", ".jpeg", ".tif", ".tiff"):
         from PIL import Image, ImageSequence
 
-        Image.MAX_IMAGE_PIXELS = 40_000_000
+        Image.MAX_IMAGE_PIXELS = MAX_RENDER_PIXELS
         with Image.open(io.BytesIO(data)) as img:
             if getattr(img, "n_frames", 1) > PDF_PAGES:
                 raise MaceError("LIMIT_EXCEEDED", f"Image exceeds {PDF_PAGES} frames.")
@@ -354,14 +522,17 @@ async def extract(data, filename, mime="", confidential=False):
             "HOME": tmp,
             "TMPDIR": tmp,
             "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            PRIVATE_ENV: os.pathsep.join(sorted(str(p) for p in PRIVATE_PATHS)),
         }
         env.update({name: os.environ[name] for name in CONVERTER_ENV if name in os.environ})
         with output.open("wb") as out:
             proc = await asyncio.create_subprocess_exec(
-                *converter_command([sys.executable, "-m", "mace.extract", str(source)]),
+                *converter_command([sys.executable, "-m", "mace.extract", str(source)], tmp),
                 stdout=out,
                 stderr=asyncio.subprocess.DEVNULL,
                 env=env,
+                cwd=tmp,  # The service's own directory can be private to the converter.
                 start_new_session=True,
             )
             try:
@@ -386,9 +557,10 @@ async def extract(data, filename, mime="", confidential=False):
 
 if __name__ == "__main__":
     try:
-        sandbox_limits()
         source = Path(sys.argv[1])
+        isolation_warnings = sandbox_limits(source.parent)
         result = convert(source.read_bytes(), source.suffix)
+        result["warnings"] = isolation_warnings + result["warnings"]
     except MaceError as exc:
         result = exc.result()
     except Exception as exc:

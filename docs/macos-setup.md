@@ -39,8 +39,8 @@ MACE runs as a local Python service with a browser interface on Intel and Apple 
 
    ```bash
    python3.14 -m venv .venv
-   .venv/bin/python -m pip install -r requirements.lock
-   .venv/bin/python -m pip install --no-deps -e .
+   .venv/bin/python -m pip install --require-hashes -r requirements.lock
+   .venv/bin/python -m pip install --no-deps --no-build-isolation -e .
    cd frontend
    npm ci
    npm run build
@@ -53,11 +53,17 @@ MACE runs as a local Python service with a browser interface on Intel and Apple 
    .venv/bin/mace serve
    ```
 
-   Open [http://127.0.0.1:7820](http://127.0.0.1:7820) to open the workspace directly, without pairing. Leave that terminal running; Ctrl-C stops MACE. Reading, manual editing, search, and export work without an API key. To synthesize imported sources, enter your OpenAI key and choose a model from the dropdown under **Settings & agents**. Save settings before testing the connection. The connection test makes a small billable request.
+   Open [http://127.0.0.1:7820](http://127.0.0.1:7820) and enter the pairing code printed in Terminal. Leave that terminal running; Ctrl-C stops MACE. Reading, manual editing, search, and export work without an API key. To synthesize imported sources, enter your OpenAI key and choose a model from the dropdown under **Settings & agents**. Save settings before testing the connection. The connection test makes a small billable request.
 
-## Data and local access
+## Data and pairing
 
-The localhost workspace opens directly in each browser profile. Same-origin local sessions protect browser mutations, while OAuth approval for agents and unlocking/consent for vault contents remain explicit. **Reset browser session** clears the current cookie and opens a fresh local session.
+Pair each browser profile once, using the same site address (for example `http://127.0.0.1:7820`). MACE remembers that browser across service restarts and renews its one-year session when the workspace opens. **Disconnect this browser** in Settings forgets it; cleared cookies or a year without use require a new pairing. For a new pairing code, run this in a second terminal from the repository directory:
+
+```bash
+.venv/bin/mace pair
+```
+
+Codes expire after ten minutes and work once. Type the code yourself and do not give it to an agent. Pairing is necessary because loopback access proves nothing: each local process, and each agent that can send an HTTP request, can reach the port. The code travels through an owner-only socket in the data directory. OAuth approval for agents and unlocking/consent for vault contents stay separate, explicit steps.
 
 The default data directory is `~/Library/Application Support/MACE`. If `XDG_DATA_HOME` is set, MACE instead uses `$XDG_DATA_HOME/mace`. Keep data outside the repository, and always quote paths containing spaces:
 
@@ -65,7 +71,7 @@ The default data directory is `~/Library/Application Support/MACE`. If `XDG_DATA
 .venv/bin/mace serve --data-dir "$HOME/Library/Application Support/MACE"
 ```
 
-Use the same `--data-dir` for the foreground server and service installer if you choose a custom location. Existing data in `~/.local/share/mace` can still be used by explicitly passing that directory. Do not run two MACE processes against the same data directory. To back up, stop MACE and copy the entire directory, including SQLite and settings; keep this backup private.
+Use the same `--data-dir` on `serve`, `pair`, and the service installer if you choose a custom location. Existing data in `~/.local/share/mace` can still be used by explicitly passing that directory. Do not run two MACE processes against the same data directory. To back up, stop MACE and copy the entire directory, including SQLite and settings; keep this backup private.
 
 ## Background service (optional)
 
@@ -109,7 +115,9 @@ rm "$HOME/Library/LaunchAgents/local.mace.plist"
 - **Blank/missing interface:** run `npm ci` and `npm run build` inside `frontend`, then restart MACE.
 - **Port 7820 or data directory already in use:** stop the previous foreground process or unload the LaunchAgent before starting another copy. Foreground use supports `--port 7822`.
 - **OCR unavailable:** check `command -v tesseract` and `tesseract --list-langs`; `eng` must be present. If using a nonstandard installation, add its binary directory to the LaunchAgent PATH and reload it.
-- **Extraction isolation unavailable:** macOS extraction requires `/usr/bin/sandbox-exec`. It denies network access to converters and their children. If the OS removes it or disallows its use, extraction fails rather than running without isolation. Other workspace features remain available.
+- **No approval page opens for a vault request:** check **Settings & agents → Vault requests**. MACE opens at most one page each 10 seconds; find other requests under **Vault**.
+- **Pairing code refused:** codes work once and expire after ten minutes; run `.venv/bin/mace pair` (with your `--data-dir`, if custom) for a new one. Five incorrect codes in one minute cause a one-minute wait. `mace pair` needs the service to be running.
+- **Extraction isolation unavailable:** macOS extraction requires `/usr/bin/sandbox-exec`. It denies network access to converters and their children, lets them write only to a temporary work directory, and denies reads of `/Users`, `/Volumes`, and the MACE data directory. If the OS removes it or disallows its use, extraction fails rather than running without isolation. Other workspace features remain available.
 - **Large document failures:** split documents before importing. CPU, elapsed-time, output, page, and input-size limits apply on both platforms. Unlike Linux, macOS does not have an enforced 1.5-GiB address-space limit here.
 
 If PDF/image extraction fails, run this safe check from the repository directory:

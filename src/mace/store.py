@@ -15,6 +15,18 @@ from . import okf
 from .errors import MaceError
 from .util import atomic_write, digest, dumps, fsync_dir, now, page_path, paginate, safe_path, token_count
 
+LOG_ENTRIES = 1000
+LOG_TRIMMED = "## Older entries\n\n- Earlier entries were removed to keep this log bounded.\n"
+
+
+def trim_log(entries):
+    """Keep the newest sections. Every publication rewrites and journals the complete log."""
+    sections = [part for part in re.split(r"(?m)^(?=## )", entries) if part.strip()]
+    recent = [part for part in sections if not part.startswith("## Older entries")]
+    if len(recent) < LOG_ENTRIES and len(recent) == len(sections):
+        return entries
+    return "".join(recent[: LOG_ENTRIES - 1]).rstrip("\n") + "\n\n" + LOG_TRIMMED
+
 
 class Store:
     def __init__(self, data_dir: Path):
@@ -264,16 +276,25 @@ class Store:
     def recover(self, project_id):
         root = self.project_dir(project_id)
         for journal in sorted((root / "journal").glob("*.json")):
-            record = json.loads(journal.read_text())
-            self._apply(root, record)
-            self._save_receipt(project_id, record)
-            self._index_changes(
-                project_id,
-                {
-                    rel: base64.b64decode(encoded, validate=True) if encoded is not None else None
-                    for rel, encoded in record["after"].items()
-                },
-            )
+            try:
+                record = json.loads(journal.read_text())
+                self._apply(root, record)
+                self._save_receipt(project_id, record)
+                self._index_changes(
+                    project_id,
+                    {
+                        rel: base64.b64decode(encoded, validate=True) if encoded is not None else None
+                        for rel, encoded in record["after"].items()
+                    },
+                )
+            except OSError:
+                raise  # Storage is unavailable. Keep the journal and try again on the next start.
+            except Exception:
+                # A record that can never replay must not stop the service. Keep it for
+                # inspection; the startup rescan indexes the files that are on disk.
+                os.replace(journal, journal.with_suffix(".failed"))
+                fsync_dir(journal.parent)
+                continue
             journal.unlink()
             fsync_dir(journal.parent)
 
@@ -297,15 +318,20 @@ class Store:
                     markdown = data.decode("utf-8")
                     meta, body = okf.parse(markdown, cid + ".md")
                     links = okf.links(cid + ".md", body, meta)
-                except (MaceError, UnicodeError, RecursionError) as exc:
-                    diagnostic = (
-                        exc.message
-                        if isinstance(exc, MaceError)
-                        else "Invalid UTF-8 or deeply nested metadata."
-                    )
+                    encoded_meta, encoded_links = dumps(meta), dumps(links)
+                except MaceError as exc:
+                    diagnostic = exc.message
+                except (UnicodeError, RecursionError):
+                    diagnostic = "Invalid UTF-8 or deeply nested metadata."
+                except Exception:
+                    # This runs after the commit point and during recovery. It must
+                    # never raise for page content, or the journal cannot be replayed.
+                    diagnostic = "Page could not be indexed. Check its metadata and links."
+                if diagnostic is not None:
+                    meta, body, links, encoded_meta, encoded_links = {}, "", [], "{}", "[]"
                 inserted = db.execute(
                     "INSERT INTO pages VALUES (?,?,?,?,?,?,?,?)",
-                    (project_id, cid, digest(data), markdown, dumps(meta), body, dumps(links), diagnostic),
+                    (project_id, cid, digest(data), markdown, encoded_meta, body, encoded_links, diagnostic),
                 )
                 if diagnostic is None:
                     db.executemany(
@@ -366,6 +392,15 @@ class Store:
                     (project_id,),
                 )
             ]
+        for path in sorted((self.project_dir(project_id) / "journal").glob("*.failed")):
+            items.append(
+                {
+                    "id": path.name,
+                    "diagnostic": "An interrupted publication could not be replayed. Its record is kept at journal/"
+                    + path.name
+                    + ". Check the affected pages, then remove this file.",
+                }
+            )
         conflicts = self.project_dir(project_id) / "staging/external-conflicts"
         for path in conflicts.rglob("*"):
             if path.is_file() and not path.is_symlink():
@@ -406,7 +441,14 @@ class Store:
 
     def pages(self, project_id, cursor=None, limit=100, path="", type=None, tag=None):
         with self.lock(project_id):
-            items = [self._summary(r) for r in self._rows(project_id)]
+            self.project(project_id)
+            with self.sql() as db:
+                # Summaries need metadata only. Do not load every page body for a listing.
+                rows = db.execute(
+                    "SELECT project,id,revision,metadata FROM pages WHERE project=? AND diagnostic IS NULL ORDER BY id",
+                    (project_id,),
+                ).fetchall()
+            items = [self._summary(r) for r in rows]
             items = [
                 i
                 for i in items
@@ -516,18 +558,23 @@ class Store:
                 if markdown is not None:
                     okf.parse(markdown, rel)
                 changes["wiki/" + rel] = markdown.encode() if markdown is not None else None
-            existing = {
-                r["id"]: r["markdown"] for r in self._rows(project_id) if not okf.reserved(r["id"] + ".md")
-            }
+            with self.sql() as db:
+                # The index needs titles and descriptions only; use the stored metadata.
+                existing = {
+                    r["id"]: json.loads(r["metadata"])
+                    for r in db.execute(
+                        "SELECT id,metadata FROM pages WHERE project=? AND diagnostic IS NULL", (project_id,)
+                    )
+                    if not okf.reserved(r["id"] + ".md")
+                }
             for rel, data in changes.items():
                 if rel.startswith("wiki/") and rel.endswith(".md") and not okf.reserved(rel[5:]):
                     if data is None:
                         existing.pop(rel[5:-3], None)
                     else:
-                        existing[rel[5:-3]] = data.decode()
+                        existing[rel[5:-3]] = okf.parse(data.decode(), rel[5:])[0]
             index = '---\nokf_version: "0.2"\n---\n\n# Knowledge index\n\n'
-            for cid, md in sorted(existing.items()):
-                meta, _ = okf.parse(md, cid + ".md")
+            for cid, meta in sorted(existing.items()):
                 title = str(meta.get("title", cid)).replace("[", "").replace("]", "").replace("\n", " ")
                 index += f"- [{title}](/{cid}.md) — {meta.get('description', '')}\n"
             changes["wiki/index.md"] = index.encode()
@@ -536,8 +583,9 @@ class Store:
             )
             entries = ", ".join(f"[{c}](/{c}.md)" for c in pages)
             changes["wiki/log.md"] = (
-                f"# Change log\n\n## {now()[:10]}\n\n- {now()} · {actor}: {message} {entries}\n\n{old_log.removeprefix('# Change log').lstrip()}".encode()
-            )
+                f"# Change log\n\n## {now()[:10]}\n\n- {now()} · {actor}: {message} {entries}\n\n"
+                + trim_log(old_log.removeprefix("# Change log").lstrip())
+            ).encode()
             p = json.loads((root / "project.json").read_text())
             p.update(revision=str(uuid.uuid4()), updated_at=now())
             changes["project.json"] = dumps(p).encode()

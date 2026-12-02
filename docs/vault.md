@@ -6,8 +6,7 @@ passphrase, recovery key, encrypted catalog, and documents. Save each recovery k
 separately from MACE and its backups. Neither MACE nor an agent can reset a lost
 passphrase without that vault's recovery key.
 
-The localhost workspace opens directly, without browser pairing. This does not
-unlock any vault. Choose a vault using the selector; switching vaults locks the
+Pairing the browser gives access to the workspace. It does not unlock any vault. Choose a vault using the selector; switching vaults locks the
 previous one. **Manage vault** offers renaming and, after unlocking, deletion.
 Names must be unique, ignoring case. Up to 32 vaults are supported. An existing
 single vault appears automatically as **Personal**, with its original passphrase,
@@ -89,13 +88,34 @@ later use.
 {"name":"request_vault_access","arguments":{"purpose":"Complete a visa application","mode":"fields","fields":["full_name","passport_number","expiry_date"],"vault_name":"Travel"}}
 ```
 
-The response includes an `approval_url`, such as
-`http://127.0.0.1:7820/?vault_request=<request-id>`, on the configured local origin.
-The agent opens it using its client's browser capability or presents it as a
-clickable link. MACE does not launch a browser on the server. The focused page
-opens without pairing, lets the owner choose a vault unless one was requested,
-and asks for its passphrase or recovery key. Decryption happens in the browser.
-Opening a link and unlocking never approve access. Choose a document, review the
+The response contains a request ID, status, expiry, limits, and an `owner_action`
+text. It contains no approval link. A link that an agent shows cannot be told
+apart from a link to a look-alike page that asks for your passphrase, so MACE
+gives agents nothing to pass on. Instead, the service opens the approval page in
+your default browser. The address comes from the service's own configuration and
+never passes through the agent. This works for the foreground server and the macOS
+background service. It does not work for the Linux systemd service or a session
+without a display. MACE opens at most one page each 10 seconds, so an agent cannot
+flood your browser; further requests wait in the workspace. Switch the behavior off
+under **Settings & agents → Vault requests**.
+
+You can always open the workspace yourself: the sidebar shows a
+count on **Vault**, a banner reports the waiting request, and **Vault → Agent
+access requests** lists it. A request for a different vault has a **Review
+request** link to its focused page. **Never type a vault passphrase or recovery
+key on a page that an agent opened or linked.** A page that opens by itself is not
+proof of its origin, because an agent with shell access on your account can also
+open a browser tab. Before you type a secret, check that the address bar shows your
+MACE address (normally `127.0.0.1:7820`).
+
+A `vault_name` that matches no vault is not an error for the agent: it receives
+the same pending response, so it cannot probe which vault names exist. The request
+shows you the unknown name. Deny it unless one of your vaults is the correct source.
+
+The approval lets the owner choose a vault unless one was requested, and asks for
+its passphrase or recovery key. Decryption happens in the browser. An unpaired
+browser shows the pairing screen and no request details. Pairing and unlocking
+never approve access. Choose a document, review the
 exact fields or complete file, and explicitly share once. Denial requires no
 unlocking. Secrets never enter URLs, backend requests, or agent conversations.
 
@@ -128,7 +148,8 @@ empty. The file must be nonempty and at most 20 MiB. `title`, `tags`, and
 identifiers. No host filesystem paths or passphrases are accepted. This operation
 makes no additional model call through MACE.
 
-Open the returned approval URL. The owner chooses/unlocks the destination vault,
+No approval link is returned. MACE opens the import review page itself when it can;
+otherwise open **Vault** in the workspace and choose **Review document import**. The owner chooses/unlocks the destination vault,
 reviews the agent-supplied fields, edits them if needed, and clicks **Encrypt and
 save to vault**. Only the browser encrypts the file and catalog. The server checks
 the pending request, selected vault, epochs, and expected revision before an
@@ -220,10 +241,11 @@ titles, tags, catalog sizes, and fields are encrypted. Cryptography uses:
 The server cannot decrypt stored vaults. Passphrases, recovery keys, and decrypted
 catalogs never reach it. Explicit field extraction, incoming agent imports, and
 approved disclosures are the plaintext transport exceptions. Browser routes use
-local sessions, Host/Origin and Fetch Metadata enforcement, CSRF checks, CSP, and
-`Cache-Control: no-store`. The service remains loopback-only HTTP. Local access
-assumes a trusted OS account and browser; it is not a multi-user authentication
-system. Encryption protects copied storage and backups without their secrets,
+paired-owner sessions, Host/Origin and Fetch Metadata enforcement, CSRF checks, CSP,
+and `Cache-Control: no-store`. The service remains loopback-only HTTP. Pairing keeps
+agents and other local accounts out of the owner APIs; a process that runs as your
+own OS account stays inside the trust boundary. It is not a multi-user
+authentication system. Encryption protects copied storage and backups without their secrets,
 not a compromised host or frontend. Full-disk encryption adds protection for
 runtime data and temporary conversion workspaces. The implementation has not had
 an independent cryptographic audit.

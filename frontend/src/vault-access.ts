@@ -18,6 +18,7 @@ export type AccessRequest = {
   fields: string[];
   vault_id?: string;
   vault_name?: string;
+  unknown_vault_name?: string;
   import_preview?: {
     filename: string;
     title: string;

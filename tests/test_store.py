@@ -434,3 +434,59 @@ def test_context_excludes_captured_text_until_requested(store, project):
     explicit = store.context(project, "Detailed", 8000, seed_pages=["references/source/capture"])
     assert explicit["passages"][0]["concept_id"] == "references/source/capture"
     assert token_count(explicit) == explicit["token_count"] <= 8000
+
+
+UNINDEXABLE = [
+    "---\ntype: Concept\n---\n\n[a](http://[b)\n",
+    "---\ntype: Concept\n---\n\n[a](http://[example]/x)\n",
+    "---\ntype: Concept\nmace:\n  2024-01-01: x\n---\n\nText\n",
+]
+
+
+@pytest.mark.parametrize("markdown", UNINDEXABLE)
+def test_page_content_cannot_block_publication_or_restart(tmp_path, markdown):
+    """Indexing runs after the journal commit point. It must be total for page content."""
+    root = tmp_path / "data"
+    store = Store(root)
+    project = store.create_project("Research")["id"]
+    try:
+        store.write_page(project, "concepts/a", markdown, None, create=True)
+    except MaceError as exc:
+        assert exc.code == "VALIDATION_ERROR"  # Refused before the commit point.
+    # Source text and external edits reach the index without validation.
+    store._transaction(project, {"wiki/references/s/h.md": markdown.encode()}, "human:owner", "Capture")
+    (root / "projects" / project / "wiki/concepts/external.md").parent.mkdir(exist_ok=True)
+    (root / "projects" / project / "wiki/concepts/external.md").write_text(markdown)
+    store.rescan(project)
+    assert store.project(project)["id"] == project
+    assert not list((root / "projects" / project / "journal").glob("*.json"))
+    store.close()
+    reopened = Store(root)
+    assert reopened.project(project)["id"] == project
+    reopened.close()
+
+
+def test_unreplayable_journal_is_set_aside(tmp_path):
+    root = tmp_path / "data"
+    store = Store(root)
+    project = store.create_project("Research")["id"]
+    store.close()
+    journal = root / "projects" / project / "journal/bad.json"
+    journal.write_text('{"id":"bad","after":{"wiki/a.md":"not base64!"}}')
+    reopened = Store(root)
+    assert reopened.project(project)["id"] == project
+    assert not journal.exists() and journal.with_suffix(".failed").exists()
+    assert any("could not be replayed" in i["diagnostic"] for i in reopened.diagnostics(project)["items"])
+    reopened.close()
+
+
+def test_change_log_stays_bounded(store, project, markdown, monkeypatch):
+    import mace.store
+
+    monkeypatch.setattr(mace.store, "LOG_ENTRIES", 4)
+    page = store.write_page(project, "concepts/launch", markdown, None, create=True)
+    for i in range(6):
+        page = store.write_page(project, "concepts/launch", markdown + f"\nEdit {i}.", page["revision"])
+    log = store.read_page(project, "log")["markdown"]
+    assert log.count("\n## ") == 5 and log.count("## Older entries") == 1
+    assert log.index("Edit concepts/launch") < log.index("## Older entries")
