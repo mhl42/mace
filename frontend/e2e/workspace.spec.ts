@@ -85,6 +85,13 @@ test("pair, create, edit, search, ingestion, and agent settings", async ({
   await page
     .getByLabel("Markdown editor")
     .fill(md + "\nRecord the release owner.\n");
+  // Hold the refresh that follows the save. The click on "Add knowledge" below then comes
+  // during the action, and it must wait for the action instead of being lost.
+  const refresh = "**/api/projects/*/diagnostics";
+  await page.route(refresh, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await route.continue();
+  });
   await page.getByRole("button", { name: "Save page", exact: true }).click();
   await expect(
     page.locator(".document").getByText("Record the release owner."),
@@ -95,6 +102,7 @@ test("pair, create, edit, search, ingestion, and agent settings", async ({
   await page
     .getByRole("button", { name: "Add knowledge", exact: true })
     .click();
+  await page.unroute(refresh);
   await page.getByText("Or paste source text", { exact: true }).click();
   await page
     .getByLabel("Source title", { exact: true })

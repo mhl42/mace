@@ -171,6 +171,7 @@ function App() {
     setView("wiki");
   }
   function canLeave() {
+    // The navigation controls are disabled during an action, so a click there is not lost silently.
     if (busy) return false;
     return !dirty || window.confirm("Discard your unsaved changes?");
   }
@@ -684,6 +685,7 @@ function App() {
         <button
           className="brand"
           aria-label="MACE home"
+          disabled={busy}
           onClick={() => navigate("projects")}
         >
           <img
@@ -697,6 +699,7 @@ function App() {
         </button>
         <button
           className={"nav-item " + (view === "projects" ? "active" : "")}
+          disabled={busy}
           onClick={() => navigate("projects")}
         >
           <Folder size={18} /> All projects{" "}
@@ -727,7 +730,7 @@ function App() {
         {(["wiki", "ingest", "sources"] as View[]).map((v, i) => (
           <button
             key={v}
-            disabled={!project}
+            disabled={!project || busy}
             className={"nav-item " + (view === v ? "active" : "")}
             onClick={() => navigate(v)}
           >
@@ -743,6 +746,7 @@ function App() {
         ))}
         <button
           className={"nav-item " + (view === "vault" ? "active" : "")}
+          disabled={busy}
           onClick={() => navigate("vault")}
         >
           <LockKeyhole size={18} /> Vault
@@ -763,6 +767,7 @@ function App() {
           </div>
           <button
             className={"nav-item " + (view === "settings" ? "active" : "")}
+            disabled={busy}
             onClick={() => navigate("settings")}
           >
             <Settings2 size={18} /> Settings & agents
@@ -822,7 +827,9 @@ function App() {
             {vaultPending === 1
               ? "An agent waits for your decision on a vault request."
               : vaultPending + " agent vault requests wait for your decision."}
-            <button onClick={() => navigate("vault")}>Open Vault</button>
+            <button disabled={busy} onClick={() => navigate("vault")}>
+              Open Vault
+            </button>
           </div>
         )}
         {busy && (
@@ -1601,7 +1608,7 @@ function App() {
               </div>
               <button
                 className="primary"
-                disabled={project.archived}
+                disabled={project.archived || busy}
                 onClick={() => navigate("ingest")}
               >
                 <Plus size={16} /> Add sources
