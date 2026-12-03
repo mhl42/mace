@@ -55,7 +55,7 @@ def build_mcp(service, oauth=None):
 
     @tool
     def list_projects(cursor: str | None = None, limit: int = 100):
-        """List the owner's projects, including archived projects."""
+        """List the projects this connection can use, including archived projects."""
 
     @tool
     def request_vault_access(

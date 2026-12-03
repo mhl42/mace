@@ -26,7 +26,7 @@ from pydantic import AnyHttpUrl
 from starlette.responses import JSONResponse
 from starlette.routing import Route, request_response
 
-from .auth import Principal
+from .auth import Principal, project_scope
 from .errors import MaceError
 from .util import dumps, now
 
@@ -168,7 +168,9 @@ class OAuth:
             "requested_scopes": data["params"]["scopes"],
         }
 
-    def decide(self, request_id, allow, writable=False):
+    def decide(self, request_id, allow, writable=False, projects=None):
+        # Validate before the request is consumed, so a bad selection can be corrected.
+        scope = self.credentials.scope(projects) if allow else None
         with self.store.sql() as db:
             data = self._request(db, request_id)
             params = data["params"]
@@ -187,13 +189,14 @@ class OAuth:
             grant_id = "oauth-" + secrets.token_hex(12)
             scopes = SCOPES if writable else [READ]
             db.execute(
-                "INSERT INTO clients(id,label,hash,writable,created) VALUES (?,?,?,?,?)",
+                "INSERT INTO clients(id,label,hash,writable,created,projects) VALUES (?,?,?,?,?,?)",
                 (
                     grant_id,
                     client.get("client_name") or "OAuth MCP client",
                     hashed(secrets.token_urlsafe(40)),
                     writable,
                     now(),
+                    scope,
                 ),
             )
             db.execute(
@@ -284,7 +287,7 @@ class OAuth:
             return None
         with self.store.sql() as db:
             row = db.execute(
-                """SELECT t.*,g.client,c.writable FROM oauth_tokens t
+                """SELECT t.*,g.client,c.writable,c.projects FROM oauth_tokens t
                 JOIN oauth_grants g ON t.grant_id=g.id JOIN clients c ON c.id=g.id
                 WHERE t.hash=? AND t.kind=? AND t.expires>? AND c.revoked=0 AND g.resource=?""",
                 (hashed(token), kind, time.time(), self.resource),
@@ -359,6 +362,7 @@ class OAuth:
                 row["grant_id"],
                 "agent:" + row["grant_id"],
                 bool(row["writable"]) and WRITE in json.loads(row["scopes"]),
+                projects=project_scope(row["projects"]),
             )
         return self.credentials.client(token)
 
