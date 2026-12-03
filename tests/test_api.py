@@ -49,8 +49,11 @@ def test_api_edit_export_restore(client, markdown):
     assert restored.status_code == 200, restored.text
     assert restored.json()["project"]["id"] != p
     assert client.get(url + "/page", params={"concept_id": "concepts/start"}).json()["revision"] == rev
-    assert client.get(url + "/history", params={"concept_id": "concepts/start"}).status_code == 404
-    assert client.post(url + "/restore", json={}).status_code == 404
+    # History is operational state of this installation: an archive does not carry it.
+    imported = f"/api/projects/{restored.json()['project']['id']}"
+    for base, message in ((url, "Create concepts/start"), (imported, "Import project")):
+        items = client.get(base + "/history", params={"concept_id": "concepts/start"}).json()["items"]
+        assert [i["message"] for i in items] == [message]
 
 
 def test_client_capability_and_revocation(client, markdown):

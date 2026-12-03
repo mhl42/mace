@@ -18,21 +18,32 @@ class Principal:
     label: str
     writable: bool
     owner: bool = False
+    # None: every project, including later ones. Otherwise the only project IDs this client can use.
+    projects: frozenset | None = None
 
 
 principal_context = ContextVar("mace_principal", default=None)
 OWNER = Principal("owner", "human:owner", True, True)
 BROWSER_SESSION_SECONDS = 365 * 86400
+MAX_SCOPE_PROJECTS = 200
+
+
+def project_scope(stored):
+    return frozenset(json.loads(stored)) if stored else None
 
 
 def authorize(principal, project_id, action):
     if principal is None:
         raise MaceError("AUTH_REQUIRED", "Pair this browser or provide a client token.", 401)
+    if project_id is not None and principal.projects is not None and project_id not in principal.projects:
+        # The same answer as for an unknown ID, and before the capability check: a scoped
+        # client cannot learn which other projects exist.
+        raise MaceError("PROJECT_NOT_FOUND", "Project not found.", 404)
     if action == "admin" and not principal.owner:
         raise MaceError("FORBIDDEN", "Only the paired owner can manage settings.", 403)
     if action == "write" and not principal.writable:
         raise MaceError("FORBIDDEN", "This client is read-only.", 403)
-    # All clients currently act for one owner. Project-scoped lookups remain mandatory.
+    # All clients act for one owner. Project-scoped lookups remain mandatory.
 
 
 class Credentials:
@@ -107,16 +118,54 @@ class Credentials:
                 "DELETE FROM browser_sessions WHERE hash=?", (hashlib.sha256(token.encode()).hexdigest(),)
             )
 
-    def create_client(self, label, writable=False):
+    def scope(self, projects):
+        """Validate the owner's project selection for a client. None allows every project."""
+        if projects is None:
+            return None
+        ids = sorted(set(projects))
+        if not 1 <= len(ids) <= MAX_SCOPE_PROJECTS:
+            raise MaceError(
+                "VALIDATION_ERROR", f"Select 1–{MAX_SCOPE_PROJECTS} projects, or allow all projects."
+            )
+        for project_id in ids:
+            self.store.project(project_id)
+        return dumps(ids)
+
+    def create_client(self, label, writable=False, projects=None):
         if not label.strip() or len(label) > 100:
             raise MaceError("VALIDATION_ERROR", "Client label must contain 1–100 characters.")
+        scope = self.scope(projects)
         token, client_id = secrets.token_urlsafe(40), secrets.token_hex(12)
         with self.store.sql() as db:
             db.execute(
-                "INSERT INTO clients(id,label,hash,writable,created) VALUES(?,?,?,?,?)",
-                (client_id, label.strip(), hashlib.sha256(token.encode()).hexdigest(), writable, now()),
+                "INSERT INTO clients(id,label,hash,writable,created,projects) VALUES(?,?,?,?,?,?)",
+                (
+                    client_id,
+                    label.strip(),
+                    hashlib.sha256(token.encode()).hexdigest(),
+                    writable,
+                    now(),
+                    scope,
+                ),
             )
-        return {"id": client_id, "token": token, "label": label, "writable": writable}
+        return {
+            "id": client_id,
+            "token": token,
+            "label": label,
+            "writable": writable,
+            "projects": json.loads(scope) if scope else None,
+        }
+
+    def set_projects(self, client_id, projects):
+        """Narrow or widen a connection. The next request of that client uses the new scope."""
+        scope = self.scope(projects)
+        with self.store.sql() as db:
+            changed = db.execute(
+                "UPDATE clients SET projects=? WHERE id=? AND revoked=0", (scope, client_id)
+            ).rowcount
+        if not changed:
+            raise MaceError("CLIENT_NOT_FOUND", "Connection not found or revoked.", 404)
+        return {"id": client_id, "projects": json.loads(scope) if scope else None}
 
     def client(self, token):
         with self.store.sql() as db:
@@ -126,15 +175,21 @@ class Credentials:
             ).fetchone()
         if not row:
             raise MaceError("AUTH_REQUIRED", "Invalid or revoked client token.", 401)
-        return Principal(row["id"], "agent:" + row["id"], bool(row["writable"]))
+        return Principal(
+            row["id"], "agent:" + row["id"], bool(row["writable"]), projects=project_scope(row["projects"])
+        )
 
     def clients(self):
         with self.store.sql() as db:
             return {
                 "items": [
-                    {**dict(r), "method": "oauth" if r["id"].startswith("oauth-") else "token"}
+                    {
+                        **dict(r),
+                        "projects": json.loads(r["projects"]) if r["projects"] else None,
+                        "method": "oauth" if r["id"].startswith("oauth-") else "token",
+                    }
                     for r in db.execute(
-                        "SELECT id,label,writable,revoked,created FROM clients ORDER BY created DESC"
+                        "SELECT id,label,writable,revoked,created,projects FROM clients ORDER BY created DESC"
                     )
                 ]
             }

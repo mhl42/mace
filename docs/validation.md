@@ -8,12 +8,14 @@ The security-review fixes that follow commit `a4d33fe` change runtime behavior: 
 
 Not yet run: the real desktop launch of the approval page (`/usr/bin/open`, `xdg-open`). Tests cover the launcher selection, the wiring, the throttle, and the setting with a recorded opener only. Also not yet run: the Linux converter path. The Landlock ruleset and the extended seccomp filter in `src/mace/extract.py`, and the two tests `test_kernel_denies_converter_network` and `test_kernel_confines_converter_files` on Linux, have not been executed on a Linux kernel. The `--require-hashes` install has not been executed on Linux or Intel macOS. Treat the Ubuntu and Intel jobs of the next CI run as the first validation of both.
 
+Project scopes for agent connections and bounded page history follow commit `84a2505`. They ran only on one macOS Apple Silicon machine: 196 backend tests and eight browser journeys passed, with `ruff`, TypeScript, Prettier, and the Vite build. The browser run used the cached Chromium headless shell build 1243 with Playwright 1.64.1, which expects build 1248. Not yet run: CI, Linux, and macOS Intel. Not covered by a test: history for a job publication (the code path is the same as for a page write), and the scope selector with more than a few projects.
+
 ## Automated coverage
 
 **167 backend tests and all seven browser journeys passed.** All OCR cases ran with the existing portable Tesseract runtime; no system installation was modified. The backend suite covers:
 
 - Project naming, identity, archive/unarchive, restart persistence, and isolated page/source/job/search/context retrieval.
-- Exact-byte optimistic revisions, simultaneous competing writers, current pages without stored page history, explicit page protection, idempotency, moves, relative links, and provenance preservation.
+- Exact-byte optimistic revisions, simultaneous competing writers, bounded per-page history with actor attribution, restore, external edits and deletions, replay without duplicates, explicit page protection, idempotency, moves, relative links, and provenance preservation.
 - Pages that the index cannot encode are refused before the commit point; an unreplayable journal is set aside at startup; the change log stays bounded.
 - Seven actual process-exit fault points: before/after journal persistence, first/all file replacements, compact receipt persistence, and before/after index updates. Restart produces the full old or new change set, with a compact retry receipt and no retained page snapshots. A concurrent external edit is retained separately.
 - Valid and malformed external Markdown, unknown OKF types/metadata, v0.1 timestamps, single-mapping verification, YAML alias rejection, and reserved pages.
