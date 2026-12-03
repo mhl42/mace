@@ -183,6 +183,16 @@ small,
   color: #93b4a4;
   font-weight: 500;
 }
+/* Navigation is disabled during an action. The delay prevents a flicker for short actions. */
+.sidebar button {
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    opacity 0.15s;
+}
+.sidebar button:disabled {
+  transition-delay: 0.3s;
+}
 .nav-item {
   width: 100%;
   background: transparent;
