@@ -49,27 +49,21 @@ class Jobs:
 
     def list(self, project_id, cursor=None, limit=100):
         self.store.project(project_id)
+        paginate([], cursor, limit)  # Validates the cursor and limit.
+        offset = int(cursor or 0)
         with self.store.sql() as db:
             rows = [
                 json.loads(r["data"])
                 for r in db.execute(
-                    "SELECT data FROM jobs WHERE project=? ORDER BY rowid DESC", (project_id,)
+                    "SELECT data FROM jobs WHERE project=? ORDER BY rowid DESC LIMIT ? OFFSET ?",
+                    (project_id, limit + 1, offset),
                 )
             ]
+        hidden = ("fingerprint", "idempotency_key", "proposal", "context", "bases")
         return {
             "project_id": project_id,
-            **paginate(
-                [
-                    {
-                        k: v
-                        for k, v in j.items()
-                        if k not in ("fingerprint", "idempotency_key", "proposal", "context", "bases")
-                    }
-                    for j in rows
-                ],
-                cursor,
-                limit,
-            ),
+            "items": [{k: v for k, v in j.items() if k not in hidden} for j in rows[:limit]],
+            "next_cursor": str(offset + limit) if len(rows) > limit else None,
         }
 
     def enqueue(
@@ -92,16 +86,21 @@ class Jobs:
             fingerprint = digest((data or b"") + (url or "").encode() + title.encode())
             if idempotency_key:
                 with self.store.sql() as db:
-                    for row in db.execute("SELECT data FROM jobs WHERE project=?", (project_id,)):
-                        old = json.loads(row["data"])
-                        if old.get("idempotency_key") == idempotency_key and old["actor"] == actor:
-                            if old["fingerprint"] != fingerprint:
-                                raise MaceError(
-                                    "REVISION_CONFLICT",
-                                    "Idempotency key was already used for different input.",
-                                    409,
-                                )
-                            return self.get(project_id, old["id"])
+                    row = db.execute(
+                        """SELECT data FROM jobs WHERE project=?
+                        AND json_extract(data,'$.idempotency_key')=? AND json_extract(data,'$.actor')=?
+                        ORDER BY rowid LIMIT 1""",
+                        (project_id, idempotency_key, actor),
+                    ).fetchone()
+                if row:
+                    old = json.loads(row["data"])
+                    if old["fingerprint"] != fingerprint:
+                        raise MaceError(
+                            "REVISION_CONFLICT",
+                            "Idempotency key was already used for different input.",
+                            409,
+                        )
+                    return self.get(project_id, old["id"])
             job_id = str(uuid.uuid4())
             stage = self.store.project_dir(project_id) / "staging" / job_id
             stage.mkdir(parents=True, mode=0o700)
@@ -163,159 +162,188 @@ class Jobs:
             job["state"] = state
             self._save(job)
 
+    def _capture(self, job, stage, fetched):
+        mime = mimetypes.guess_type(job["title"])[0] or ""
+        if fetched:
+            data, final_url, mime = fetched
+            atomic_write(stage / "input.bin", data)
+            filename = Path(urlsplit(final_url).path).name or "page.html"
+        else:
+            data, final_url, filename = (stage / "input.bin").read_bytes(), None, job["title"]
+        source_id = (
+            job.get("replacement_source_id") or "src-" + digest((job["origin"] or digest(data)).encode())[:24]
+        )
+        atomic_write(
+            stage / "capture.json",
+            dumps(
+                {
+                    "id": source_id,
+                    "hash": digest(data),
+                    "origin": job["origin"],
+                    "final_url": final_url,
+                    "filename": filename,
+                    "mime": mime,
+                    "captured_at": now(),
+                    "actor": job["actor"],
+                }
+            ).encode(),
+        )
+
+    def _duplicate(self, project_id, version):
+        with self.store.sql() as db:
+            row = db.execute(
+                """SELECT data FROM jobs WHERE project=? AND state='completed'
+                AND json_extract(data,'$.source_version')=? ORDER BY rowid LIMIT 1""",
+                (project_id, version),
+            ).fetchone()
+        return json.loads(row["data"]) if row else None
+
+    def _context(self, job, source, extracted):
+        project_id = job["project_id"]
+        with self.store.lock(project_id):
+            hits = self.store.search(project_id, job["title"] + " " + extracted["text"][:1000], 12)["items"]
+            with self.store.sql() as db:
+                dependent = [
+                    row["source"]
+                    for row in db.execute(
+                        "SELECT DISTINCT source FROM edges WHERE project=? AND target GLOB ?",
+                        (project_id, "references/" + source["id"] + "/*"),
+                    )
+                ]
+            context = []
+            for cid in dict.fromkeys(dependent + [hit["concept_id"] for hit in hits]):
+                page = self.store.read_page(project_id, cid)
+                if not page["read_only"] and token_count(context) + token_count(page["markdown"]) < 16000:
+                    context.append(
+                        {
+                            "concept_id": cid,
+                            "markdown": page["markdown"],
+                            "revision": page["revision"],
+                            "sources": page["sources"],
+                        }
+                    )
+            job["bases"] = {p["concept_id"]: p["revision"] for p in context}
+            job["context"] = context
+        return context
+
+    def _publish(self, job, pages, bases, extra):
+        project_id = job["project_id"]
+        with self.store.lock(project_id):
+            self._transition(job, "publishing")
+            try:
+                self.store.publish(
+                    project_id,
+                    pages,
+                    bases,
+                    job["actor"],
+                    "Ingest source",
+                    automatic=True,
+                    extra=extra,
+                    key="job:" + job["id"],
+                )
+            except MaceError as exc:
+                if exc.code != "REVISION_CONFLICT":
+                    raise
+                job.update(state="needs_review", error=exc.result()["error"])
+                self._save(job)
+                return
+            job.update(state="completed", pages=list(pages))
+            self._save(job)
+
     async def run(self, project_id, job_id):
-        job = self.get(project_id, job_id, True)
+        # File, SQLite, and project-lock work runs in worker threads. A large publication
+        # must not stop the event loop that serves the browser and the agents.
+        blocking = asyncio.to_thread
+        job = await blocking(self.get, project_id, job_id, True)
         stage = self.store.project_dir(project_id) / "staging" / job_id
         try:
-            self.store.ensure_writable(project_id)
-            receipt = self.store.receipt(project_id, "job:" + job_id)
+            await blocking(self.store.ensure_writable, project_id)
+            receipt = await blocking(self.store.receipt, project_id, "job:" + job_id)
             if receipt:
                 job["pages"] = [
                     p[5:-3] for p in receipt["paths"] if p.startswith("wiki/concepts/") and p.endswith(".md")
                 ]
                 job["state"] = "completed"
-                self._save(job)
+                await blocking(self._save, job)
                 return
-            self._transition(job, "capturing")
+            await blocking(self._transition, job, "capturing")
             capture = stage / "capture.json"
             if not capture.exists():
-                mime = mimetypes.guess_type(job["title"])[0] or ""
-                if job["origin"]:
-                    data, final_url, mime = await fetch_url(job["origin"])
-                    atomic_write(stage / "input.bin", data)
-                    filename = Path(urlsplit(final_url).path).name or "page.html"
-                else:
-                    data, final_url, filename = (stage / "input.bin").read_bytes(), None, job["title"]
-                source_id = (
-                    job.get("replacement_source_id")
-                    or "src-" + digest((job["origin"] or digest(data)).encode())[:24]
-                )
-                atomic_write(
-                    capture,
-                    dumps(
-                        {
-                            "id": source_id,
-                            "hash": digest(data),
-                            "origin": job["origin"],
-                            "final_url": final_url,
-                            "filename": filename,
-                            "mime": mime,
-                            "captured_at": now(),
-                            "actor": job["actor"],
-                        }
-                    ).encode(),
-                )
-            source = json.loads(capture.read_text())
+                fetched = await fetch_url(job["origin"]) if job["origin"] else None
+                await blocking(self._capture, job, stage, fetched)
+            source = json.loads(await blocking(capture.read_text))
             job["source_id"], job["source_version"] = source["id"], source["hash"]
             if not job["force"]:
-                with self.store.sql() as db:
-                    done = [
-                        json.loads(r["data"])
-                        for r in db.execute(
-                            "SELECT data FROM jobs WHERE project=? AND state='completed'", (project_id,)
-                        )
-                    ]
-                duplicate = next((j for j in done if j.get("source_version") == source["hash"]), None)
+                duplicate = await blocking(self._duplicate, project_id, source["hash"])
                 if duplicate:
                     job.update(state="completed", pages=duplicate["pages"], duplicate_of=duplicate["id"])
-                    self._save(job)
+                    await blocking(self._save, job)
                     return
-            self._transition(job, "extracting")
+            await blocking(self._transition, job, "extracting")
             extracted_file = stage / "extracted.json"
             if not extracted_file.exists():
                 extracted = await extract(
-                    (stage / "input.bin").read_bytes(), source["filename"], source["mime"]
+                    await blocking((stage / "input.bin").read_bytes), source["filename"], source["mime"]
                 )
                 if token_count(extracted["text"]) > SOURCE_TOKENS:
                     raise MaceError(
                         "LIMIT_EXCEEDED",
                         f"Normalized source exceeds {SOURCE_TOKENS:,} byte-v1 tokens. Split it; no content was published.",
                     )
-                atomic_write(extracted_file, dumps(extracted).encode())
-            extracted = json.loads(extracted_file.read_text())
+                await blocking(atomic_write, extracted_file, dumps(extracted).encode())
+            extracted = json.loads(await blocking(extracted_file.read_text))
             job["warnings"] = extracted["warnings"]
             proposal_file = stage / "proposal.json"
             if not proposal_file.exists():
-                with self.store.lock(project_id):
-                    hits = self.store.search(project_id, job["title"] + " " + extracted["text"][:1000], 12)[
-                        "items"
-                    ]
-                    with self.store.sql() as db:
-                        dependent = [
-                            row["source"]
-                            for row in db.execute(
-                                "SELECT DISTINCT source FROM edges WHERE project=? AND target GLOB ?",
-                                (project_id, "references/" + source["id"] + "/*"),
-                            )
-                        ]
-                    hits = [
-                        {"concept_id": cid}
-                        for cid in dict.fromkeys(dependent + [hit["concept_id"] for hit in hits])
-                    ]
-                    context = []
-                    for hit in hits:
-                        page = self.store.read_page(project_id, hit["concept_id"])
-                        if (
-                            not page["read_only"]
-                            and token_count(context) + token_count(page["markdown"]) < 16000
-                        ):
-                            context.append(
-                                {
-                                    "concept_id": hit["concept_id"],
-                                    "markdown": page["markdown"],
-                                    "revision": page["revision"],
-                                    "sources": page["sources"],
-                                }
-                            )
-                    job["bases"] = {p["concept_id"]: p["revision"] for p in context}
-                    job["context"] = context
-                self._transition(job, "synthesizing")
+                context = await blocking(self._context, job, source, extracted)
+                await blocking(self._transition, job, "synthesizing")
                 ref = f"/references/{source['id']}/{source['hash']}.md"
                 evidence = [
                     {"id": source["id"], "resource": ref, "title": job["title"], "text": extracted["text"]}
                 ]
                 proposal, usage = await self.provider.synthesize(evidence, context)
-                atomic_write(proposal_file, dumps({"proposal": proposal, "usage": usage}).encode())
-            saved = json.loads(proposal_file.read_text())
+                await blocking(
+                    atomic_write, proposal_file, dumps({"proposal": proposal, "usage": usage}).encode()
+                )
+            saved = json.loads(await blocking(proposal_file.read_text))
             job.update(proposal=saved["proposal"], usage=saved["usage"])
-            self._transition(job, "validating")
-            pages, bases, extra = self._validate(job, source, extracted)
+            await blocking(self._transition, job, "validating")
+            pages, bases, extra = await blocking(self._validate, job, source, extracted)
             if not pages:
                 raise MaceError(
                     "NO_KNOWLEDGE",
                     "The model produced no supported knowledge. Review warnings and source quality.",
                 )
-            if job["proposal"]["needs_review"]:
+            # The model reads untrusted evidence, so it does not decide alone what is published.
+            # Automatic publication covers new pages and pages that cite this source only.
+            context = {p["concept_id"]: p.get("sources") or [] for p in job.get("context", [])}
+            foreign = sorted(
+                cid
+                for cid in pages
+                if bases.get(cid) is not None
+                and not (
+                    context.get(cid)
+                    and all(isinstance(s, dict) and s.get("id") == source["id"] for s in context[cid])
+                )
+            )
+            if job["proposal"]["needs_review"] or foreign:
                 job["state"] = "needs_review"
-                job["warnings"].append("Model flagged contradictions or uncertainty for review.")
-                self._save(job)
-                return
-            with self.store.lock(project_id):
-                self._transition(job, "publishing")
-                try:
-                    self.store.publish(
-                        project_id,
-                        pages,
-                        bases,
-                        job["actor"],
-                        "Ingest source",
-                        automatic=True,
-                        extra=extra,
-                        key="job:" + job_id,
+                if job["proposal"]["needs_review"]:
+                    job["warnings"].append("Model flagged contradictions or uncertainty for review.")
+                if foreign:
+                    job["warnings"].append(
+                        "Review required: this source changes pages that have other evidence: "
+                        + ", ".join(foreign)
+                        + "."
                     )
-                except MaceError as exc:
-                    if exc.code == "REVISION_CONFLICT":
-                        job.update(state="needs_review", error=exc.result()["error"])
-                        self._save(job)
-                        return
-                    raise
-                job.update(state="completed", pages=list(pages))
-                self._save(job)
+                await blocking(self._save, job)
+                return
+            await blocking(self._publish, job, pages, bases, extra)
         except MaceError as exc:
             job.update(
                 state="cancelled" if exc.code == "CANCELLED" else "failed", error=exc.result()["error"]
             )
-            self._save(job)
+            await blocking(self._save, job)
         except asyncio.CancelledError:
             # The persisted stage is reconciled on startup; never claim cancellation or success here.
             raise
@@ -327,7 +355,7 @@ class Jobs:
                     "message": "Unexpected pipeline failure. Captured stages are preserved; retry after checking installation.",
                 },
             )
-            self._save(job)
+            await blocking(self._save, job)
 
     def _validate(self, job, source, extracted):
         try:

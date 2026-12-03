@@ -170,7 +170,7 @@ def test_browser_approval_scopes_tokens_and_owner_revocation(client, writable):
     assert refresh(client, app, tokens["refresh_token"]).json()["error"] == "invalid_grant"
 
 
-def test_consent_requires_session_csrf_and_explicit_decision(client):
+def test_consent_requires_pairing_csrf_and_explicit_decision(client):
     app = register(client)
     request_id = begin(client, app)
     path = "/api/oauth/requests/" + request_id
@@ -296,7 +296,7 @@ def test_grants_and_remembered_browser_survive_restart(tmp_path, restart_port):
     app = create_app(data, start_workers=False)
     with TestClient(app, base_url=ORIGIN) as client:
         client.headers["Origin"] = ORIGIN
-        response = client.get("/api/session")
+        response = client.post("/api/pair", json={"code": app.state.credentials.pairing_code})
         client.headers["X-Mace-CSRF"] = response.json()["csrf"]
         browser_cookie = client.cookies["mace_session"]
         registered = register(client)
@@ -304,7 +304,7 @@ def test_grants_and_remembered_browser_survive_restart(tmp_path, restart_port):
         tokens = exchange(client, registered, code).json()
     restarted = create_app(data, port=restart_port, start_workers=False)
     with TestClient(restarted, base_url=f"http://127.0.0.1:{restart_port}") as client:
-        assert client.get("/api/session").status_code == 200
+        assert client.get("/api/session").status_code == 401
         client.headers["Cookie"] = "mace_session=" + browser_cookie
         client.headers["Origin"] = f"http://127.0.0.1:{restart_port}"
         client.headers["X-Mace-CSRF"] = response.json()["csrf"]

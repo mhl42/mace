@@ -1,5 +1,6 @@
 import asyncio
 import io
+import os
 import socket
 import subprocess
 import sys
@@ -8,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from mace import extract
 from mace.archives import import_project
 from mace.errors import MaceError
 from mace.extract import converter_command
@@ -38,7 +40,7 @@ async def test_resolver_returns_pinned_numeric_destinations(monkeypatch):
 
 
 @pytest.mark.parametrize("child", [False, True])
-def test_kernel_denies_converter_network(child):
+def test_kernel_denies_converter_network(child, tmp_path):
     # The listener proves a refusal came from isolation, not an unreachable host.
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -49,10 +51,57 @@ def test_kernel_denies_converter_network(child):
                 "import subprocess, sys; "
                 f"sys.exit(subprocess.run([sys.executable, '-c', {probe!r}]).returncode)"
             )
-        code = "from mace.extract import sandbox_limits; sandbox_limits(); " + probe
-        p = subprocess.run(converter_command([sys.executable, "-c", code]), capture_output=True, text=True)
+        code = f"from mace.extract import sandbox_limits; sandbox_limits({str(tmp_path)!r}); " + probe
+        p = subprocess.run(
+            converter_command([sys.executable, "-c", code], tmp_path),
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+        )
     assert p.returncode != 0
     assert "PermissionError" in p.stderr, p.stderr
+
+
+@pytest.mark.parametrize("child", [False, True])
+def test_kernel_confines_converter_files(child, tmp_path, monkeypatch):
+    work, private = tmp_path / "work", tmp_path / "private"
+    work.mkdir()
+    private.mkdir()
+    (private / "secret.txt").write_text("secret")
+    monkeypatch.setattr(extract, "PRIVATE_PATHS", {str(private)})
+    probe = f"""
+import os
+found = []
+for label, action in (
+    ("READ", lambda: open({str(private / "secret.txt")!r}).read()),
+    ("LIST", lambda: os.listdir({str(private)!r})),
+    ("WRITE", lambda: open({str(tmp_path / "outside.txt")!r}, "w").write("x")),
+    ("WORK", lambda: open({str(work / "inside.txt")!r}, "w").write("x")),
+):
+    try:
+        action()
+        found.append(label)
+    except OSError:
+        pass
+print(",".join(found))
+"""
+    if child:
+        probe = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {probe!r}], check=True)"
+    code = (
+        f"from mace.extract import sandbox_limits\nprint('\\n'.join(sandbox_limits({str(work)!r})))\n" + probe
+    )
+    p = subprocess.run(
+        converter_command([sys.executable, "-c", code], work),
+        capture_output=True,
+        text=True,
+        cwd=work,
+        env={**os.environ, extract.PRIVATE_ENV: str(private)},
+    )
+    assert p.returncode == 0, p.stderr
+    if "no Landlock support" in p.stdout:
+        pytest.skip("This kernel cannot confine converter files.")
+    assert p.stdout.split() == ["WORK"]
+    assert not (tmp_path / "outside.txt").exists()
 
 
 def test_archive_tamper_and_symlinks(store):
@@ -69,6 +118,54 @@ def test_archive_tamper_and_symlinks(store):
                 z.writestr("mace-manifest.json", dumps({"format": "okf", "files": {"a.md": "wrong"}}))
         with pytest.raises(MaceError):
             import_project(store, b.getvalue())
+
+
+def lying_zip(name, actual, declared):
+    """A member whose headers declare fewer bytes than its stream inflates to."""
+    import struct
+    import zlib
+
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(name, actual)
+    raw = bytearray(b.getvalue())
+    crc = zlib.crc32(actual[:declared])
+    central = raw.rfind(b"PK\x01\x02")
+    struct.pack_into("<I", raw, central + 16, crc)
+    struct.pack_into("<I", raw, central + 24, declared)
+    struct.pack_into("<I", raw, 14, crc)
+    struct.pack_into("<I", raw, 22, declared)
+    return bytes(raw)
+
+
+def test_zip_members_cannot_inflate_past_declared_size(store, monkeypatch):
+    from mace import zipsafe
+
+    payload = lying_zip("a.md", b"---\ntype: Concept\n---\n" + b"A" * (8 * 1024 * 1024), 24)
+    # The standard reader accepts this archive and inflates all of it before it truncates.
+    with zipfile.ZipFile(io.BytesIO(payload)) as z:
+        assert len(z.read("a.md")) == 24
+    produced = []
+    real = zipsafe.zlib.decompressobj
+
+    class Counting:
+        def __init__(self, *args):
+            self.inner = real(*args)
+
+        def decompress(self, data, limit):
+            block = self.inner.decompress(data, limit)
+            produced.append(len(block))
+            return block
+
+        eof = property(lambda self: self.inner.eof)
+        unconsumed_tail = property(lambda self: self.inner.unconsumed_tail)
+
+    monkeypatch.setattr(zipsafe.zlib, "decompressobj", Counting)
+    with pytest.raises(MaceError, match="Invalid or unsupported zip"):
+        import_project(store, payload)
+    assert sum(produced) <= zipsafe.CHUNK
+    with pytest.raises(zipfile.BadZipFile):
+        extract.check_zip(lying_zip("word/document.xml", b"<w/>" + b" " * 100000, 4))
 
 
 def test_two_concurrent_mcp_clients_and_modern_call(client, markdown):

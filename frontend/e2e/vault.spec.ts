@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pairContext } from "./pairing";
 
 test("vault encrypts locally, recovers backups, and discloses only approved information", async ({
   page,
@@ -12,6 +13,7 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   const document = "CONFIDENTIAL-PASSPORT-SCAN-CONTENTS";
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  await pairContext(page.context());
   await page.goto("/");
   await page.getByRole("button", { name: "Vault", exact: true }).click();
   await page.getByRole("button", { name: "New vault", exact: true }).click();
@@ -453,21 +455,34 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   await expect(
     page.getByRole("heading", { name: "Private passport", exact: true }),
   ).toBeVisible();
-  // Approval URLs work in a fresh browser and keep unlocking separate from consent.
+  // The agent gets no link. The owner finds the request in the workspace, and the
+  // dedicated page keeps unlocking separate from consent.
   const focusedRequest = await call("request_vault_access", {
     purpose: "Complete an application",
     fields: ["number"],
   });
-  const approvalUrl = focusedRequest.structuredContent.approval_url;
-  expect(new URL(approvalUrl).origin).toBe(origin);
-  expect(new URL(approvalUrl).searchParams.get("vault_request")).toBe(
-    focusedRequest.structuredContent.request_id,
-  );
+  expect(JSON.stringify(focusedRequest)).not.toContain("vault_request");
+  expect(JSON.stringify(focusedRequest)).not.toContain(origin);
+  expect(focusedRequest.structuredContent.owner_action).toContain("Vault");
+  await expect(page.getByLabel("1 pending vault requests")).toBeVisible();
+  const approvalUrl =
+    "/?vault_request=" + focusedRequest.structuredContent.request_id;
   const approvalContext = await page
     .context()
     .browser()!
     .newContext({ viewport: { width: 390, height: 844 } });
   let approvalPage = await approvalContext.newPage();
+  // An unpaired browser sees the pairing screen and no request details.
+  await approvalPage.goto(approvalUrl);
+  await expect(
+    approvalPage.getByText("Pairing does not approve access.", {
+      exact: false,
+    }),
+  ).toBeVisible();
+  await expect(approvalPage.getByText("Complete an application")).toHaveCount(
+    0,
+  );
+  await pairContext(approvalContext);
   const approvalBodies: string[] = [];
   approvalContext.on("request", (request) => {
     if (request.method() === "POST")
@@ -576,7 +591,9 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
     mode: "document",
   });
   approvalPage = await approvalContext.newPage();
-  await approvalPage.goto(denyRequest.structuredContent.approval_url);
+  await approvalPage.goto(
+    "/?vault_request=" + denyRequest.structuredContent.request_id,
+  );
   await expect(
     approvalPage.getByRole("heading", { name: "Approve vault access?" }),
   ).toBeVisible();
@@ -600,7 +617,9 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
     purpose: "Attach a passport",
     mode: "document",
   });
-  await approvalPage.goto(fileRequest.structuredContent.approval_url);
+  await approvalPage.goto(
+    "/?vault_request=" + fileRequest.structuredContent.request_id,
+  );
   await approvalPage.getByLabel("Use recovery key", { exact: true }).check();
   await approvalPage.getByLabel("Recovery key", { exact: true }).fill(recovery);
   await approvalPage
@@ -652,6 +671,7 @@ test("named vaults isolate passphrases, review model fields, and accept agent im
   const workPassword = "separate certificates passphrase";
   const failures: string[] = [];
   page.on("pageerror", (e) => failures.push(e.message));
+  await pairContext(page.context());
   await page.goto("/");
   await expect(page.getByLabel("Pairing code")).toHaveCount(0);
   await page.getByRole("button", { name: "Vault", exact: true }).click();
@@ -785,13 +805,15 @@ test("named vaults isolate passphrases, review model fields, and accept agent im
     .context()
     .browser()!
     .newContext({ viewport: { width: 390, height: 844 } });
+  await pairContext(context);
   const approval = await context.newPage();
   approval.on("pageerror", (e) => failures.push(e.message));
   const sent: string[] = [];
   context.on("request", (r) => {
     if (r.method() === "POST") sent.push(r.postData() || "");
   });
-  await approval.goto(requested.approval_url);
+  expect(requested.approval_url).toBeUndefined();
+  await approval.goto("/?vault_request=" + requested.request_id);
   await expect(
     approval.getByRole("heading", { name: "Approve document import?" }),
   ).toBeVisible();
@@ -840,7 +862,7 @@ test("named vaults isolate passphrases, review model fields, and accept agent im
     fields: ["certificate_number"],
     vault_name: "Certificates",
   });
-  await approval.goto(access.approval_url);
+  await approval.goto("/?vault_request=" + access.request_id);
   await approval
     .getByLabel("Vault passphrase", { exact: true })
     .fill(workPassword);
@@ -863,6 +885,32 @@ test("named vaults isolate passphrases, review model fields, and accept agent im
     (await call("collect_vault_response", { request_id: access.request_id }))
       .payload,
   ).toEqual({ fields: { certificate_number: "CERT-CORRECTED-09" } });
+  // An unknown vault name looks the same to the agent. Only the owner sees the mismatch.
+  const unknown = await call("request_vault_access", {
+    purpose: "Probe a vault name",
+    fields: ["certificate_number"],
+    vault_name: "No such vault",
+  });
+  expect({ ...unknown, request_id: "" }).toEqual({
+    ...access,
+    request_id: "",
+  });
+  await page.getByRole("button", { name: /All projects/ }).click();
+  await expect(
+    page.getByText("An agent waits for your decision on a vault request."),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Open Vault", exact: true }).click();
+  await expect(page.getByRole("note")).toContainText("No such vault");
+  await approval.goto("/?vault_request=" + unknown.request_id);
+  await expect(approval.getByRole("note")).toContainText("No such vault");
+  await approval.getByRole("button", { name: "Deny request" }).click();
+  await expect(
+    approval.getByRole("heading", { name: "Vault request denied" }),
+  ).toBeVisible();
+  expect(
+    (await call("collect_vault_response", { request_id: unknown.request_id }))
+      .status,
+  ).toBe("denied");
   await context.close();
   for (const body of sent) {
     expect(body).not.toContain(workPassword);
@@ -897,6 +945,7 @@ test("empty results and extraction errors stay visible beside the import control
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  await pairContext(page.context());
   await page.goto("/");
   await page.getByRole("button", { name: "Vault", exact: true }).click();
   await page.getByRole("button", { name: "New vault", exact: true }).click();

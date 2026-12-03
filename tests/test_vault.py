@@ -260,7 +260,10 @@ def test_mcp_vault_tools_use_authenticated_identity(client):
     result = call("request_vault_access", {"purpose": "Check expiry", "fields": ["expiry"]})
     assert not result.get("isError"), result
     request_id = result["structuredContent"]["request_id"]
-    assert result["structuredContent"]["approval_url"] == f"http://127.0.0.1:7820/?vault_request={request_id}"
+    # An agent-delivered link cannot be told apart from a look-alike page, so none is returned.
+    assert "approval_url" not in result["structuredContent"]
+    assert request_id not in result["structuredContent"]["owner_action"]
+    assert "http" not in result["structuredContent"]["owner_action"]
     assert (
         call("collect_vault_response", {"request_id": request_id})["structuredContent"]["status"] == "pending"
     )
@@ -636,6 +639,62 @@ def test_import_expiry_revocation_capacity_and_safe_failures(client, monkeypatch
     client.delete("/api/clients/" + token["id"])
     vault.prune()
     assert rid not in vault.requests
+
+
+def test_unknown_vault_name_is_visible_to_the_owner_only(client, envelope):
+    client.post("/api/vaults", json={"name": "Identity", "envelope": envelope})
+    principal, _ = agent(client)
+    vault = client.app.state.service.vault
+    known = vault.request(principal, "Verify", fields=["number"], vault_name="identity")
+    unknown = vault.request(principal, "Verify", fields=["number"], vault_name="Finance")
+    strip = lambda response: {k: v for k, v in response.items() if k != "request_id"}  # noqa: E731
+    assert strip(known) == strip(unknown)
+    assert vault.collect(principal, unknown["request_id"]) == vault.collect(principal, known["request_id"])
+    details = client.get("/api/vault/requests/" + unknown["request_id"]).json()
+    assert details["unknown_vault_name"] == "Finance" and "vault_id" not in details
+    assert "unknown_vault_name" not in client.get("/api/vault/requests/" + known["request_id"]).json()
+    denied = client.post(
+        "/api/vault/requests/" + unknown["request_id"], json={"allow": False, "epoch": vault.epoch}
+    )
+    assert denied.status_code == 200
+    assert vault.collect(principal, unknown["request_id"]) == {"status": "denied"}
+
+
+def test_service_shows_the_approval_page_without_telling_the_agent(client, monkeypatch):
+    from mace import vault as vault_module
+
+    principal, _ = agent(client)
+    vault = client.app.state.service.vault
+    assert vault.opener is None  # Tests and embedders never reach the desktop.
+    silent = vault.request(principal, "Verify", fields=["number"])
+    opened = []
+    vault.opener = opened.append
+    first = vault.request(principal, "Verify", fields=["number"])
+    assert opened == [f"http://127.0.0.1:7820/?vault_request={first['request_id']}"]
+    # The agent cannot tell whether a page opened, and never receives the address.
+    assert {**first, "request_id": ""} == {**silent, "request_id": ""}
+    assert "vault_request" not in str(first)
+    # A burst opens one page. The workspace lists the other requests.
+    vault.request(principal, "Verify", fields=["number"])
+    assert len(opened) == 1
+    for request in list(vault.requests):
+        vault.decide(request, False, vault.epoch)
+        vault.collect(principal, request)
+    monkeypatch.setattr(vault_module, "OPEN_INTERVAL", 0)
+
+    def broken(url):
+        raise OSError("no desktop")
+
+    vault.opener = broken
+    assert vault.request(principal, "Verify", fields=["number"])["status"] == "pending"
+
+
+def test_owner_can_turn_off_automatic_approval_pages(client):
+    assert client.get("/api/settings").json()["open_vault_requests"] is True
+    saved = client.put("/api/settings", json={"open_vault_requests": False})
+    assert saved.status_code == 200 and saved.json()["open_vault_requests"] is False
+    assert client.put("/api/settings", json={"model": "m"}).json()["open_vault_requests"] is False
+    assert client.put("/api/settings", json={"open_vault_requests": True}).json()["open_vault_requests"]
 
 
 def test_legacy_vault_save_preserves_other_named_approvals(client, envelope):

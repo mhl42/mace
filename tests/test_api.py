@@ -4,13 +4,13 @@ from mace.errors import MaceError
 from mace.fetch import public_ip, validate_url
 
 
-def test_local_session_origin_csrf_and_settings(client):
+def test_pairing_origin_csrf_and_settings(client):
     app = client.app
     assert client.get("/api/session").status_code == 200
     assert client.post("/api/projects", json={"name": "X"}, headers={"X-Mace-CSRF": "bad"}).status_code == 403
     assert client.get("/api/projects", headers={"Origin": "https://evil.test"}).status_code == 403
     assert client.get("/api/projects", headers={"Host": "evil.test:7820"}).status_code == 403
-    assert client.post("/api/pair", json={"code": "bad"}).status_code == 404
+    assert client.post("/api/pair", json={"code": "bad"}).status_code == 401
     result = client.put(
         "/api/settings", json={"api_key": "sk-sensitive-secret-value", "model": "configured-model"}
     )

@@ -44,8 +44,8 @@ python3 -m venv .venv
 Run from the repository directory after creating the virtual environment above:
 
 ```bash
-.venv/bin/pip install -r requirements.lock
-.venv/bin/pip install --no-deps -e .
+.venv/bin/pip install --require-hashes -r requirements.lock
+.venv/bin/pip install --no-deps --no-build-isolation -e .
 
 cd frontend
 npm ci
@@ -59,7 +59,7 @@ After updating MACE, rebuild the frontend and restart the foreground process or
 configured user service so both the browser assets and MCP server use the new
 code. See the background-service instructions below and the [macOS restart guide](docs/macos-setup.md#background-service-optional).
 
-Open [the local workspace](http://127.0.0.1:7820). It opens directly without browser pairing. Reading, searching, writing, and exporting work without an OpenAI key. Configure an OpenAI key and choose a synthesis model from the dropdown in **Settings & agents** to synthesize sources. Save settings, then test the saved connection to confirm model access. The connection test makes a small billable API request.
+Open [the local workspace](http://127.0.0.1:7820) and enter the pairing code that the service prints at startup. Reading, searching, writing, and exporting work without an OpenAI key. Configure an OpenAI key and choose a synthesis model from the dropdown in **Settings & agents** to synthesize sources. Save settings, then test the saved connection to confirm model access. The connection test makes a small billable API request.
 
 Default data directory: `~/Library/Application Support/MACE` on macOS and `~/.local/share/mace` on Linux. Setting `$XDG_DATA_HOME` selects `$XDG_DATA_HOME/mace` on either platform. Override it with `--data-dir /absolute/path`. MACE refuses a public bind address and refuses runtime data inside a Git repository. One process may own a data directory.
 
@@ -67,7 +67,13 @@ Default data directory: `~/Library/Application Support/MACE` on macOS and `~/.lo
 .venv/bin/mace serve --host 127.0.0.1 --port 7820 --data-dir /path/to/mace-data
 ```
 
-Local browser sessions are established automatically and keep mutations protected by CSRF checks. Host, Origin, and Fetch Metadata checks reject foreign browser requests. **Reset browser session** clears the current session and opens a fresh one. This is a single-owner localhost service: access assumes a trusted local OS account and browser. Agent connections still require OAuth approval or a client token; every vault disclosure still requires unlocking and explicit consent.
+For a new pairing code, run this on the same computer and with the same data directory:
+
+```bash
+.venv/bin/mace pair --data-dir /path/to/mace-data
+```
+
+Pairing codes expire after ten minutes and work once. The code travels through an owner-only Unix socket in the data directory, so only your operating-system account can read it. Loopback access alone gives no owner session: a local process or an agent that can send HTTP requests to the port cannot manage settings, create tokens, or approve its own access. Type the code yourself and do not give it to an agent. The browser stays paired across MACE restarts, and its one-year session is renewed when the workspace opens. **Disconnect this browser** in Settings forgets it. Host, Origin, Fetch Metadata, and CSRF checks reject foreign browser requests. Agent connections also require OAuth approval or a client token, and every vault disclosure requires unlocking and explicit consent.
 
 ## Persistent background service
 
@@ -85,7 +91,7 @@ On Linux, the installer writes a user systemd unit with restart-on-failure, owne
 
 See the [client connection guide](docs/agent-connections.md) for Claude Code/Desktop, Codex, Pi, OpenCode, and other MCP clients, with configuration examples and troubleshooting. It is also available under **Settings & agents → Connection setup** in the app.
 
-MACE supports both OAuth and manual bearer tokens. For **OAuth**, add the endpoint from **Settings & agents** (normally `http://127.0.0.1:7820/mcp`) using Streamable HTTP without a fixed bearer token. Save the server, then use the agent's Authenticate/Sign in action or login command to open MACE’s browser approval page. The page opens directly on localhost; review and approve read-only or read/write access. An OAuth dropdown is not required in the local HTTP dialog. No external login account or copied token is required. Revoke approved connections in Settings.
+MACE supports both OAuth and manual bearer tokens. For **OAuth**, add the endpoint from **Settings & agents** (normally `http://127.0.0.1:7820/mcp`) using Streamable HTTP without a fixed bearer token. Save the server, then use the agent's Authenticate/Sign in action or login command to open MACE’s browser approval page. An unpaired browser asks for the pairing code first; pairing does not approve the connection. Review and approve read-only or read/write access. An OAuth dropdown is not required in the local HTTP dialog. No external login account or copied token is required. Revoke approved connections in Settings.
 
 For a **manual bearer token**, create a client token in Settings. Paste the raw token into a dedicated Bearer token field, or configure this HTTP header. No OAuth sign-in is required for this method:
 
@@ -101,9 +107,9 @@ The pinned official Python SDK is **mcp 2.3.0**. Tests cover **2026-07-28** disc
 
 See [adding sources and knowledge](docs/ingestion.md) for browser and MCP intake, supported source types, direct agent-written pages, import bundles, limits, and which workflow uses MACE’s OpenAI key. The same guide is available on the **Add knowledge** screen.
 
-The tested converters cover TXT, Markdown, HTML, text PDF, scanned PDF, DOCX, PPTX including notes, XLSX, CSV, JSON, XML, EPUB in spine order, and PNG/JPEG/TIFF OCR. Extraction runs in a separate process with kernel-enforced network denial and CPU, time, and output limits. Linux additionally enforces a 1.5-GiB address-space limit; macOS has no equivalent hard memory cap in this implementation. Office formulas and macros are never executed. See [validation and limitations](docs/validation.md) for the fixture coverage and release checks.
+The tested converters cover TXT, Markdown, HTML, text PDF, scanned PDF, DOCX, PPTX including notes, XLSX, CSV, JSON, XML, EPUB in spine order, and PNG/JPEG/TIFF OCR. Extraction runs in a separate process with kernel-enforced network denial, file confinement, and CPU, time, and output limits. The converter can write only to its temporary work directory and cannot read your home directory, mounted volumes, or the MACE data directory. macOS enforces this with `sandbox-exec`. Linux uses seccomp and Landlock; a kernel without Landlock (before 5.13) still extracts, but adds a warning to the job because the file confinement is absent. Linux additionally enforces a 1.5-GiB address-space limit; macOS has no equivalent hard memory cap in this implementation. ZIP-based formats and import bundles are inflated in bounded steps, and a member that is larger than its declared size is rejected. Office formulas and macros are never executed. See [validation and limitations](docs/validation.md) for the fixture coverage and release checks.
 
-Sources publish with their concepts after validation. Conflicts and protected pages require review; rejected or cancelled work leaves the wiki unchanged. Source-library replacement uploads retain the source ID and previous captures. Public URL refreshes retain older versions; identical completed content is reused. Manual edits protect concepts by default; the page toolbar can explicitly permit automatic edits again.
+Sources publish with their concepts after validation. Conflicts and protected pages require review. A source that changes a page with evidence from other sources also requires review, whatever the model reports, so one document cannot silently rewrite knowledge that came from another. Rejected or cancelled work leaves the wiki unchanged. Source-library replacement uploads retain the source ID and previous captures. Public URL refreshes retain older versions; identical completed content is reused. Manual edits protect concepts by default; the page toolbar can explicitly permit automatic edits again.
 
 Context uses **byte-v1**, an offline deterministic tokenizer with one token per UTF-8 byte. The complete compact JSON result, including provenance and token-count fields, is measured. Budgets are intentionally conservative and do not represent an LLM's tokenizer. Context defaults to 8,000 tokens, caps at 32,000, and reports truncation. Normalized source and configured input budgets also use byte-v1; output usage uses provider tokens.
 
@@ -134,10 +140,16 @@ and no private documents or model calls, run:
 .venv/bin/python scripts/check-ocr.py
 ```
 
-Agents call `request_vault_access`, optionally with a known `vault_name`, and
-receive an `approval_url`. The page opens directly on localhost, asks for the
-selected vault's passphrase, and requires explicit consent to share fields or a
-file. Unlock secrets stay in the browser. `collect_vault_response` collects the
+Agents call `request_vault_access`, optionally with a `vault_name`. MACE gives
+the agent no approval link. The service itself opens the approval page in your
+default browser (foreground server and macOS background service; at most one page
+each 10 seconds; switch it off under **Settings & agents → Vault requests**). On
+other setups, open the workspace yourself and select **Vault**: the sidebar and a
+banner show that a request waits. The approval asks for the selected
+vault's passphrase and requires explicit consent to share fields or a file. Never
+type a vault passphrase on a page that an agent opened or linked. A vault name
+that does not exist is reported to you only, not to the agent. Unlock secrets stay
+in the browser. `collect_vault_response` collects the
 approved data once, within at most 60 seconds; requests expire after five minutes.
 Specific MCP errors report failed deliveries.
 
