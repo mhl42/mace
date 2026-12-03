@@ -4,8 +4,8 @@ Select or create a project first. MACE has three distinct ways to add content: s
 
 For passports, certificates, and confidential documents, use the separate
 **Vault**. It encrypts files and metadata in the browser, supports documents up to
-20 MiB, and lets you approve individual agent disclosures through an
-`approval_url`. Vault files do not enter the project ingestion and synthesis
+20 MiB, and lets you approve individual agent disclosures in the workspace.
+Vault files do not enter the project ingestion and synthesis
 pipeline. Vault imports can optionally reuse PDF/OCR converters and the configured model to suggest fields, without creating knowledge jobs. Agents can supply their own extracted fields through browser-approved vault imports. See the [vault guide](vault.md).
 
 ## Choose a workflow
@@ -27,7 +27,7 @@ The synthesis dropdown selects the model used by **MACE**, independently of the 
 2. Upload one or more files, submit public URLs (one per line), or expand the text entry section and enter a title and source text.
 3. Follow the jobs shown on the page. Submitting a source queues work; it does not mean the source has already been published.
 4. Inspect completed pages in the wiki and captured evidence in **Source library**. Use **Read extraction** to check converted text and **Original** to download the capture.
-5. If a job needs review, open **Review changes**, inspect the proposal, and accept or reject it. Protected content, conflicting revisions, or synthesis uncertainty can require review.
+5. If a job needs review, open **Review changes**, inspect the proposal, and accept or reject it. Protected content, conflicting revisions, or synthesis uncertainty can require review. A source that changes a page with evidence from other sources always requires review: the job warning names those pages. This rule does not depend on the model's own judgment.
 
 Each item in a batch has its own result. A failed item does not roll back other successful items. Archived projects cannot ingest or edit content.
 

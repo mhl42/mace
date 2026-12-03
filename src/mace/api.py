@@ -1,6 +1,8 @@
 import asyncio
 import hmac
+import os
 import re
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import Headers
 
+from . import desktop, extract
 from .archives import MAX_ARCHIVE, export_project, import_project
 from .auth import BROWSER_SESSION_SECONDS, OWNER, Credentials, principal_context
 from .errors import MaceError
@@ -22,7 +25,7 @@ from .oauth import OAuth
 from .provider import OpenAIProvider
 from .service import Service
 from .store import Store
-from .util import safe_path
+from .util import atomic_write, safe_path
 from .vault import MAX_DISCLOSURE, MAX_VAULT, Decision, Lock, VaultCreate, VaultRename, VaultWrite
 from .vault_fields import FieldExtractor
 
@@ -34,6 +37,10 @@ class StrictModel(BaseModel):
 class ProjectCreate(StrictModel):
     name: str
     description: str = ""
+
+
+class Pair(StrictModel):
+    code: str = Field(max_length=100)
 
 
 class FieldInput(StrictModel):
@@ -82,6 +89,7 @@ class SettingsUpdate(StrictModel):
     remove_key: bool = False
     input_budget: int | None = None
     output_budget: int | None = None
+    open_vault_requests: bool | None = None
 
 
 class TextInput(StrictModel):
@@ -147,12 +155,12 @@ class Boundary:
                         "AUTH_REQUIRED", "Connect with OAuth or a client token from Settings.", 401
                     )
                 principal = self.oauth.principal(auth[7:])
-            elif path.startswith("/api") and path not in ("/api/session", "/api/health"):
+            elif path.startswith("/api") and path not in ("/api/pair", "/api/health"):
                 request = Request(scope)
                 session = request.cookies.get("mace_session", "")
                 csrf = self.credentials.session(session)
                 if not csrf:
-                    raise MaceError("AUTH_REQUIRED", "Reload the local workspace to open a session.", 401)
+                    raise MaceError("AUTH_REQUIRED", "Pair this browser with the local service.", 401)
                 if method not in ("GET", "HEAD", "OPTIONS") and not hmac.compare_digest(
                     headers.get("x-mace-csrf", ""), csrf
                 ):
@@ -200,6 +208,8 @@ class Boundary:
 
 def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=False, host="127.0.0.1"):
     store = Store(Path(data_dir))
+    # Document converters must not read the service's own records.
+    extract.PRIVATE_PATHS.add(str(store.root))
     credentials = Credentials(store)
     origin = f"http://{'[::1]' if host == '::1' else host}:{port}"
     oauth = OAuth(store, credentials, origin)
@@ -207,6 +217,9 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
     jobs = Jobs(store, provider)
     service = Service(store, jobs, origin)
     vault = service.vault
+    if announce:
+        # Only the installed service reaches the owner's desktop. Tests and embedders do not.
+        vault.opener = lambda url: credentials.settings()["open_vault_requests"] and desktop.open_page(url)
     mcp = build_mcp(service, oauth)
     mcp_app = mcp.streamable_http_app(
         stateless_http=True, json_response=True, host=host, max_request_body_size=MAX_DISCLOSURE + 128 * 1024
@@ -222,8 +235,10 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
                 for project in projects["items"]:
                     try:
                         await asyncio.to_thread(store.rescan, project["id"])
-                    except (MaceError, OSError):
-                        pass  # Never destroy external files on watcher errors.
+                    except Exception:
+                        # Never destroy external files on watcher errors, and never let one
+                        # project's failure stop change detection for the others.
+                        pass
                 cursor = projects["next_cursor"]
                 if cursor is None:
                     break
@@ -233,12 +248,36 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
             await asyncio.sleep(5)
             await asyncio.to_thread(vault.prune)
 
+    async def local_pair(reader, writer):
+        try:
+            command = await asyncio.wait_for(reader.readline(), 2)
+            if command == b"pair\n":
+                writer.write((credentials.new_pairing_code() + "\n").encode())
+                await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
     @asynccontextmanager
     async def lifespan(app):
         tasks = []
+        # Owner-only control channel for `mace pair`. File permissions are the access check.
+        socket_path, pointer = store.root / "control.sock", store.root / "control.path"
+        socket_path.unlink(missing_ok=True)
+        pointer.unlink(missing_ok=True)
+        try:
+            server = await asyncio.start_unix_server(local_pair, path=socket_path, limit=128)
+        except OSError:
+            # Socket paths hold about 100 bytes. For a long data directory, use a short
+            # private directory and record its location for `mace pair`.
+            socket_path = Path(tempfile.mkdtemp(prefix="mace-")) / "control.sock"
+            server = await asyncio.start_unix_server(local_pair, path=socket_path, limit=128)
+            atomic_write(pointer, str(socket_path).encode())
+        os.chmod(socket_path, 0o600)
         if announce:
             print(
-                f"Open http://{'[::1]' if host == '::1' else host}:{port}",
+                f"Open http://{'[::1]' if host == '::1' else host}:{port}\n"
+                f"New browser pairing code (10 minutes): {credentials.pairing_code}",
                 flush=True,
             )
         try:
@@ -251,6 +290,12 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            server.close()
+            await server.wait_closed()
+            socket_path.unlink(missing_ok=True)
+            if pointer.exists():
+                pointer.unlink()
+                socket_path.parent.rmdir()
             vault.requests.clear()
             store.close()
 
@@ -297,12 +342,16 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
         )
         return response
 
+    @app.post("/api/pair")
+    def pair(data: Pair):
+        return browser_response(*credentials.pair(data.code))
+
     @app.get("/api/session")
     def session(request: Request):
         token = request.cookies.get("mace_session", "")
         csrf = credentials.session(token, remember=True)
         if not csrf:
-            return browser_response(*credentials.browser_session())
+            raise MaceError("AUTH_REQUIRED", "Pair this browser with the local service.", 401)
         return browser_response(token, csrf)
 
     @app.post("/api/logout")

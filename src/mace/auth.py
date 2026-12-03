@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -26,9 +27,9 @@ BROWSER_SESSION_SECONDS = 365 * 86400
 
 def authorize(principal, project_id, action):
     if principal is None:
-        raise MaceError("AUTH_REQUIRED", "Open the local workspace or provide a client token.", 401)
+        raise MaceError("AUTH_REQUIRED", "Pair this browser or provide a client token.", 401)
     if action == "admin" and not principal.owner:
-        raise MaceError("FORBIDDEN", "Only the local browser can manage settings.", 403)
+        raise MaceError("FORBIDDEN", "Only the paired owner can manage settings.", 403)
     if action == "write" and not principal.writable:
         raise MaceError("FORBIDDEN", "This client is read-only.", 403)
     # All clients currently act for one owner. Project-scoped lookups remain mandatory.
@@ -38,12 +39,39 @@ class Credentials:
     def __init__(self, store):
         self.store = store
         self.lock = threading.RLock()
+        self.failures = []
+        self.pairing_code = None
+        self.pairing_deadline = 0
         with self.store.sql() as db:
             db.execute("DELETE FROM browser_sessions WHERE expires <= ?", (time.time(),))
+        self.new_pairing_code()
 
-    def browser_session(self):
-        """Bootstrap local browser CSRF protection without a pairing ceremony."""
+    def new_pairing_code(self):
         with self.lock:
+            self.pairing_code = secrets.token_urlsafe(18)
+            self.pairing_deadline = time.monotonic() + 600
+            return self.pairing_code
+
+    def pair(self, code):
+        """Exchange a one-time code from the owner's terminal for a browser session.
+
+        Loopback access alone proves nothing: every local process and every agent
+        that can send an HTTP request has it. The code travels through a channel
+        that only the operating-system account can read.
+        """
+        with self.lock:
+            self.failures = [t for t in self.failures if time.monotonic() - t < 60]
+            if len(self.failures) >= 5:
+                raise MaceError("LIMIT_EXCEEDED", "Too many pairing attempts. Wait one minute.", 429)
+            if (
+                not self.pairing_code
+                or time.monotonic() > self.pairing_deadline
+                or not hmac.compare_digest(code.encode(), self.pairing_code.encode())
+            ):
+                self.failures.append(time.monotonic())
+                raise MaceError(
+                    "AUTH_REQUIRED", "Invalid or expired pairing code. Run mace pair locally.", 401
+                )
             session, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
             with self.store.sql() as db:
                 db.execute("DELETE FROM browser_sessions WHERE expires <= ?", (time.time(),))
@@ -55,6 +83,7 @@ class Credentials:
                         int(time.time()) + BROWSER_SESSION_SECONDS,
                     ),
                 )
+            self.pairing_code = None
             return session, csrf
 
     def session(self, token, remember=False):
@@ -120,7 +149,13 @@ class Credentials:
         settings = (
             json.loads((root / "settings.json").read_text()) if (root / "settings.json").exists() else {}
         )
-        values = {"model": "", "input_budget": 100000, "output_budget": 12000, **settings}
+        values = {
+            "model": "",
+            "input_budget": 100000,
+            "output_budget": 12000,
+            "open_vault_requests": True,
+            **settings,
+        }
         saved = (
             json.loads((root / "secrets.json").read_text()).get("openai_key", "")
             if (root / "secrets.json").exists()
@@ -138,7 +173,13 @@ class Credentials:
         }
 
     def save_settings(
-        self, model=None, api_key=None, remove_key=False, input_budget=None, output_budget=None
+        self,
+        model=None,
+        api_key=None,
+        remove_key=False,
+        input_budget=None,
+        output_budget=None,
+        open_vault_requests=None,
     ):
         with self.lock:
             values = self.settings(raw=True)
@@ -155,6 +196,8 @@ class Credentials:
                     if not 512 <= value <= maximum:
                         raise MaceError("VALIDATION_ERROR", f"{field} must be 512–{maximum}.")
                     values[field] = value
+            if open_vault_requests is not None:
+                values["open_vault_requests"] = bool(open_vault_requests)
             if api_key is not None or remove_key:
                 if api_key and (len(api_key) > 512 or "\n" in api_key):
                     raise MaceError("VALIDATION_ERROR", "Invalid API key.")

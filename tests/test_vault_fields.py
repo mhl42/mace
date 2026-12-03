@@ -40,7 +40,8 @@ def field_client(tmp_path):
     app = create_app(tmp_path / "fields", start_workers=False, provider=provider)
     with TestClient(app, base_url="http://127.0.0.1:7820") as client:
         client.headers["Origin"] = "http://127.0.0.1:7820"
-        client.headers["X-Mace-CSRF"] = client.get("/api/session").json()["csrf"]
+        paired = client.post("/api/pair", json={"code": app.state.credentials.pairing_code})
+        client.headers["X-Mace-CSRF"] = paired.json()["csrf"]
         yield client, provider
 
 

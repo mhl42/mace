@@ -1,3 +1,4 @@
+import json
 import posixpath
 import re
 from pathlib import PurePosixPath
@@ -63,6 +64,11 @@ def parse(markdown: str, path: str):
         not isinstance(v, dict) or not isinstance(v.get("by"), str) for v in verified
     ):
         raise MaceError("VALIDATION_ERROR", "verified must contain verifier mappings.")
+    try:
+        # The index stores metadata as JSON. Reject trees it cannot represent (for example date keys).
+        json.dumps(meta, default=str)
+    except (TypeError, ValueError, RecursionError):
+        raise MaceError("VALIDATION_ERROR", "Frontmatter mappings need plain scalar keys.") from None
     return meta, body
 
 
@@ -71,7 +77,10 @@ def render(meta, body):
 
 
 def target_id(path: str, href: str):
-    url = urlsplit(href)
+    try:
+        url = urlsplit(href)
+    except ValueError:
+        return None  # Not a URL the standard parser accepts, so not a bundle link.
     if url.scheme or url.netloc or not url.path:
         return None
     target = posixpath.normpath(

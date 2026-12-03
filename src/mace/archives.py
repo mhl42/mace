@@ -9,6 +9,7 @@ import zipfile
 from . import okf
 from .errors import MaceError
 from .util import digest, dumps, now, safe_path
+from .zipsafe import read_entry
 
 MAX_ARCHIVE = 256 * 1024 * 1024
 MAX_EXPANDED = 512 * 1024 * 1024
@@ -69,7 +70,8 @@ def import_project(store, payload, name="Imported knowledge"):
                 total += info.file_size
                 if total > MAX_EXPANDED or info.file_size > 50 * 1024 * 1024:
                     raise MaceError("LIMIT_EXCEEDED", "Archive expansion exceeds limits.")
-                files[rel] = z.read(info)
+                # Declared sizes are untrusted: inflate under the declared bound and verify it.
+                files[rel] = read_entry(payload, info)
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError):
         raise MaceError("VALIDATION_ERROR", "Invalid or unsupported zip archive.") from None
     manifest = files.pop("mace-manifest.json", None)

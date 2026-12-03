@@ -1099,7 +1099,8 @@ function VaultEditor({
         <p>
           Agents cannot browse the vault. Approve each disclosure here. Shared
           information may enter the agent’s model context and logs; revoking
-          access cannot retract it.
+          access cannot retract it. MACE gives agents no approval links: do not
+          type a vault passphrase on a page that an agent opened or linked.
         </p>
         {requests.items.length === 0 && (
           <p className="muted">
@@ -1107,6 +1108,20 @@ function VaultEditor({
             request_vault_access.
           </p>
         )}
+        {requests.items
+          .filter((r) => r.vault_id && r.vault_id !== identity.current)
+          .map((request) => (
+            <article className="vault-entry" key={request.id}>
+              <h3>{request.client_label}</h3>
+              <small>Connection: {request.client_id}</small>
+              <p>Agent-stated purpose: {request.purpose}</p>
+              <p>
+                This request is for the vault{" "}
+                <strong>{request.vault_name}</strong>.{" "}
+                <a href={"/?vault_request=" + request.id}>Review request</a>
+              </p>
+            </article>
+          ))}
         {requests.items
           .filter((r) => !r.vault_id || r.vault_id === identity.current)
           .map((request) => {
@@ -1116,6 +1131,14 @@ function VaultEditor({
                 <h3>{request.client_label}</h3>
                 <small>Connection: {request.client_id}</small>
                 <p>Agent-stated purpose: {request.purpose}</p>
+                {request.unknown_vault_name && (
+                  <p role="note" className="error">
+                    The agent named a vault that does not exist:{" "}
+                    <strong>{request.unknown_vault_name}</strong>. The agent
+                    does not know this. Deny the request unless this vault is
+                    the correct source.
+                  </p>
+                )}
                 {request.mode === "import" ? (
                   <p>
                     <a href={"/?vault_request=" + request.id}>

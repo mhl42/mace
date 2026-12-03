@@ -17,7 +17,7 @@ def test_remembered_browser_restart_and_durable_disconnect(tmp_path):
     app = create_app(data, start_workers=False)
     with TestClient(app, base_url=ORIGIN) as client:
         client.headers["Origin"] = ORIGIN
-        paired = client.get("/api/session")
+        paired = client.post("/api/pair", json={"code": app.state.credentials.pairing_code})
         assert paired.status_code == 200
         token = client.cookies["mace_session"]
         csrf = paired.json()["csrf"]
@@ -32,7 +32,7 @@ def test_remembered_browser_restart_and_durable_disconnect(tmp_path):
     restarted = create_app(data, start_workers=False)
     with TestClient(restarted, base_url=ORIGIN) as client:
         client.headers["Origin"] = ORIGIN
-        assert client.get("/api/session").status_code == 200  # Local browsers open directly.
+        assert client.get("/api/session").status_code == 401  # A new browser is not trusted.
         client.headers["Cookie"] = "mace_session=" + token
         remembered = client.get("/api/session")
         assert remembered.status_code == 200
@@ -72,7 +72,9 @@ def test_browser_session_renews_only_on_workspace_load_and_expires(client):
         assert db.execute("SELECT expires FROM browser_sessions").fetchone()[0] > time.time() + 364 * 86400
         db.execute("UPDATE browser_sessions SET expires=0")
     assert client.get("/api/projects").status_code == 401
-    assert client.get("/api/session").status_code == 200
+    assert client.get("/api/session").status_code == 401
+    code = client.app.state.credentials.new_pairing_code()
+    assert client.post("/api/pair", json={"code": code}).status_code == 200
     with store.sql() as db:
         assert db.execute("SELECT count(*) FROM browser_sessions").fetchone()[0] == 1
 
@@ -80,8 +82,8 @@ def test_browser_session_renews_only_on_workspace_load_and_expires(client):
 def test_forgetting_one_browser_does_not_disconnect_another(client):
     first = client.cookies["mace_session"]
     first_csrf = client.get("/api/session").json()["csrf"]
-    client.cookies.clear()
-    second_csrf = client.get("/api/session").json()["csrf"]
+    code = client.app.state.credentials.new_pairing_code()
+    second_csrf = client.post("/api/pair", json={"code": code}).json()["csrf"]
     second = client.cookies["mace_session"]
     assert first != second
     client.post("/api/logout", headers={"Cookie": "mace_session=" + first, "X-Mace-CSRF": first_csrf})
@@ -99,7 +101,33 @@ def test_forgetting_one_browser_does_not_disconnect_another(client):
         {"Sec-Fetch-Site": "same-site"},
     ],
 )
-def test_session_bootstrap_rejects_foreign_browser_requests(client, headers):
+def test_pairing_rejects_foreign_browser_requests(client, headers):
     client.cookies.clear()
-    assert client.get("/api/session", headers=headers).status_code == 403
+    code = client.app.state.credentials.new_pairing_code()
+    assert client.post("/api/pair", json={"code": code}, headers=headers).status_code == 403
     assert client.get("/api/projects").status_code == 401
+
+
+def test_loopback_access_alone_gives_no_owner_session(client):
+    """A local process or agent that can only send HTTP requests is not the owner."""
+    client.cookies.clear()
+    del client.headers["X-Mace-CSRF"]
+    assert client.get("/api/session").status_code == 401
+    assert client.post("/api/clients", json={"label": "self-issued", "writable": True}).status_code == 401
+    assert client.get("/api/vault/requests").status_code == 401
+    with client.app.state.store.sql() as db:
+        before = db.execute("SELECT count(*) FROM browser_sessions").fetchone()[0]
+    for _ in range(5):
+        assert client.post("/api/pair", json={"code": "guess"}).status_code == 401
+    # Wrong guesses are rate limited; even the correct code must wait.
+    code = client.app.state.credentials.new_pairing_code()
+    assert client.post("/api/pair", json={"code": code}).status_code == 429
+    with client.app.state.store.sql() as db:
+        assert db.execute("SELECT count(*) FROM browser_sessions").fetchone()[0] == before
+
+
+def test_pairing_code_is_single_use(client):
+    code = client.app.state.credentials.new_pairing_code()
+    assert client.post("/api/pair", json={"code": code}).status_code == 200
+    client.cookies.clear()
+    assert client.post("/api/pair", json={"code": code}).status_code == 401

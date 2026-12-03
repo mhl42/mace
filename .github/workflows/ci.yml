@@ -14,11 +14,14 @@ jobs:
       TMPDIR: /tmp
       PYTEST_ADDOPTS: --basetemp=/tmp/mace-tests
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # Actions are pinned by commit. A tag can be moved to different code.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.14'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: npm
@@ -27,7 +30,7 @@ jobs:
         if: runner.os == 'Linux'
       - run: brew install tesseract
         if: runner.os == 'macOS'
-      - run: python -m venv .venv && .venv/bin/pip install -r requirements.lock && .venv/bin/pip install --no-deps -e .
+      - run: python -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.lock && .venv/bin/pip install --no-deps --no-build-isolation -e .
       - run: npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
         working-directory: frontend
       - run: ./scripts/check.sh

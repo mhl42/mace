@@ -53,6 +53,17 @@ BrowserFailure = Literal[
 ]
 
 
+# The service gives agents no approval link. A link that an agent shows to the owner
+# cannot be told apart from a link to a look-alike page that collects the passphrase.
+# The service itself can show the page: see Vault.opener.
+OWNER_ACTION = (
+    "MACE shows the approval page in the owner's browser when it can. If no page opens, "
+    "ask the owner to open the MACE workspace in their own browser and select Vault. "
+    "Do not give the owner a link for this request."
+)
+OPEN_INTERVAL = 10  # Seconds between pages, so an agent cannot flood the owner's browser.
+
+
 def limits():
     return {"max_document_bytes": MAX_DOCUMENT, "max_upload_bytes": MAX_DOCUMENT}
 
@@ -121,6 +132,8 @@ class Vault:
     def __init__(self, store, origin="http://127.0.0.1:7820"):
         self.store = store
         self.origin = origin.rstrip("/")
+        self.opener = None  # Set by the running service only: callable(url).
+        self.opened = None
         self.lock = threading.RLock()
         self.requests = {}
         self.epoch = 0
@@ -329,6 +342,17 @@ class Vault:
         self._fail(entry, code)
         raise MaceError(code, FAILURES[code], status)
 
+    def _show(self, request_id):
+        """Open the approval page from the service. The address comes from the configured
+        origin and never passes through the agent, and the response does not report it."""
+        if not self.opener or (self.opened is not None and time.monotonic() - self.opened < OPEN_INTERVAL):
+            return
+        self.opened = time.monotonic()
+        try:
+            self.opener(f"{self.origin}/?vault_request={request_id}")
+        except Exception:
+            pass  # The workspace still lists the request.
+
     def request(self, principal, purpose, mode="fields", fields=None, vault_name=None):
         label = self._client(principal)
         fields = fields or []
@@ -359,8 +383,6 @@ class Vault:
                     ),
                     None,
                 )
-                if target is None:
-                    raise MaceError("NOT_FOUND", "The requested vault does not exist.", 404)
             if (
                 len(self.requests) >= 32
                 or sum(r["client_id"] == principal.id for r in self.requests.values()) >= 3
@@ -377,10 +399,14 @@ class Vault:
                 "status": "pending",
                 "deadline": time.monotonic() + REQUEST_SECONDS,
                 **({"vault_id": target["id"], "vault_name": target["name"]} if target else {}),
+                # An unknown name gives the agent the same answer as a known one, so the
+                # tool is not an oracle for vault names. Only the owner sees the mismatch.
+                **({"unknown_vault_name": vault_name.strip()} if vault_name and not target else {}),
             }
+            self._show(request_id)
             return {
                 "request_id": request_id,
-                "approval_url": f"{self.origin}/?vault_request={request_id}",
+                "owner_action": OWNER_ACTION,
                 "status": "pending",
                 "expires_in": REQUEST_SECONDS,
                 "limits": limits(),
@@ -459,7 +485,7 @@ class Vault:
                 limits=limits(),
                 expires_in=max(0, int(entry["deadline"] - time.monotonic())),
             )
-            for key in ("vault_id", "vault_name"):
+            for key in ("vault_id", "vault_name", "unknown_vault_name"):
                 if key in entry:
                     result[key] = entry[key]
             if entry["mode"] == "import" and "import_payload" in entry:

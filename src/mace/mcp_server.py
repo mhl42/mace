@@ -63,11 +63,14 @@ def build_mcp(service, oauth=None):
     ):
         """Request owner-approved confidential fields or a document. No vault discovery.
 
-        Open the returned approval_url in the owner's browser when your client can
-        open URLs; otherwise present it as a clickable link. The localhost page
-        unlocks the selected vault and asks for explicit approval. Optionally name
-        a vault supplied by the user; otherwise the owner chooses. Never
-        request the vault passphrase in chat or tool arguments. Poll collect_vault_response.
+        MACE itself shows the approval page in the owner's browser when it can.
+        If no page opens, ask the owner to open the MACE workspace in their own
+        browser and select Vault; pending requests show there. MACE returns no
+        approval link: never give the owner a link for a vault request and never
+        open one for them.
+        Optionally name a vault supplied by the user; otherwise the owner chooses.
+        An unknown name is not reported to you. Never request the vault passphrase
+        in chat or tool arguments. Poll collect_vault_response.
         Specify exact field names for
         mode='fields'; mode='document' requests a complete file up to 20 MiB (base64).
         The response includes current limits in bytes. Field responses are capped at 1 MiB.
@@ -90,7 +93,9 @@ def build_mcp(service, oauth=None):
         supply up to 20 string fields, e.g. passport_number, full_name, expiry_date.
         Use snake_case names; never guess missing values. Supply a nonempty base64
         file up to 20 MiB. MACE makes no additional model call for this import.
-        Open/present approval_url; the owner selects/unlocks a named vault, reviews
+        MACE shows the approval page when it can; otherwise ask the owner to open
+        the MACE workspace and select Vault. Give no link.
+        The owner selects/unlocks a named vault, reviews
         your suggestions, and explicitly encrypts/saves. No secret belongs in these
         arguments. Import plaintext is held transiently for at most five minutes,
         then discarded. Poll collect_vault_response for the one-time import receipt.

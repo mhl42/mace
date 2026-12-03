@@ -279,6 +279,14 @@ export function VaultApproval({ requestId }: { requestId: string }) {
                 Requested vault: <strong>{request.vault_name}</strong>
               </p>
             )}
+            {request.unknown_vault_name && (
+              <p role="note" className="error">
+                The agent named a vault that does not exist:{" "}
+                <strong>{request.unknown_vault_name}</strong>. The agent does
+                not know this. Deny the request unless one of your vaults is the
+                correct source.
+              </p>
+            )}
             {request.mode === "fields" && (
               <p>Requested fields: {request.fields.join(", ")}</p>
             )}

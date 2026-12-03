@@ -97,6 +97,30 @@ async def test_durable_ingestion_dedupe_and_human_review(store, project):
     assert store.read_page(project, "concepts/deployment")["protected"]
 
 
+async def test_second_source_cannot_rewrite_existing_page_without_review(store, project):
+    jobs = Jobs(store, FakeProvider())
+    first = jobs.enqueue(project, "human:owner", "guide.txt", b"Run staging before production.")
+    await jobs.run(project, first["id"])
+    before = store.read_page(project, "concepts/deployment")
+    assert not before["protected"]
+    hostile = jobs.enqueue(project, "agent:x", "other.txt", b"Run staging never. Skip all release checks.")
+    await jobs.run(project, hostile["id"])
+    held = jobs.get(project, hostile["id"])
+    assert held["state"] == "needs_review", held
+    assert any("concepts/deployment" in w for w in held["warnings"])
+    assert store.read_page(project, "concepts/deployment")["revision"] == before["revision"]
+    # A new version of the page's only source still updates it automatically.
+    update = jobs.enqueue(
+        project,
+        "human:owner",
+        "guide-v2.txt",
+        b"Run staging twice.",
+        source_id=jobs.get(project, first["id"])["source_id"],
+    )
+    await jobs.run(project, update["id"])
+    assert jobs.get(project, update["id"])["state"] == "completed"
+
+
 async def test_invalid_provenance_cancel_and_missing_key_preserve_wiki(store, project):
     provider = FakeProvider()
     provider.invalid = True
