@@ -12,6 +12,7 @@ import {
   Download,
   FileText,
   Folder,
+  History,
   Layers3,
   Link2,
   LockKeyhole,
@@ -27,6 +28,8 @@ import { api, allItems, ApiError, setCsrf } from "./api";
 import agentConnectionsGuide from "../../docs/agent-connections.md?raw";
 import ingestionGuide from "../../docs/ingestion.md?raw";
 import "./style.css";
+import { PageHistory } from "./PageHistory";
+import { ProjectScope, scopeSummary } from "./ProjectScope";
 import { Vault } from "./Vault";
 import { VaultApproval } from "./VaultApproval";
 
@@ -123,6 +126,14 @@ function App() {
     new URLSearchParams(location.search).get("vault_request"),
   );
   const [oauthWritable, setOauthWritable] = useState(false);
+  // null: every project. A list: only those projects.
+  const [oauthScope, setOauthScope] = useState<string[] | null>(null);
+  const [clientScope, setClientScope] = useState<string[] | null>(null);
+  const [scopeEdit, setScopeEdit] = useState<{
+    id: string;
+    projects: string[] | null;
+  } | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [vaultPending, setVaultPending] = useState(0);
   const dirty = editing && draft !== originalDraft;
   const activeProject = useRef<string | null>(null);
@@ -240,9 +251,14 @@ function App() {
   useEffect(() => {
     if (!connected || !oauthRequestId) return;
     let cancelled = false;
-    api("/oauth/requests/" + encodeURIComponent(oauthRequestId))
-      .then((request) => {
-        if (!cancelled) setOauthRequest(request);
+    Promise.all([
+      api("/oauth/requests/" + encodeURIComponent(oauthRequestId)),
+      allItems("/projects"),
+    ])
+      .then(([request, list]) => {
+        if (cancelled) return;
+        setOauthRequest(request);
+        setProjects(list);
       })
       .catch((e) => {
         if (!cancelled) setError(e.message);
@@ -262,7 +278,7 @@ function App() {
     return () => window.removeEventListener("beforeunload", listener);
   }, [dirty]);
   useEffect(() => {
-    if (!modal && !review) return;
+    if (!modal && !review && !historyOpen) return;
     const previous = document.activeElement as HTMLElement | null;
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
     const elements = () =>
@@ -276,6 +292,7 @@ function App() {
       if (event.key === "Escape") {
         setModal(null);
         setReview(null);
+        setHistoryOpen(false);
       }
       if (event.key !== "Tab") return;
       const list = elements();
@@ -294,7 +311,7 @@ function App() {
       document.removeEventListener("keydown", handler);
       previous?.focus();
     };
-  }, [!!modal, !!review]);
+  }, [!!modal, !!review, historyOpen]);
   useEffect(() => {
     if (!project) return;
     let cancelled = false;
@@ -599,7 +616,7 @@ function App() {
             <>
               <p>
                 <strong>{oauthRequest.client_name}</strong> wants to access your
-                knowledge across all projects.
+                knowledge.
               </p>
               <p className="muted small">
                 The name is supplied by the connecting app. Check its client ID
@@ -625,28 +642,41 @@ function App() {
                   )}
                 </select>
               </label>
+              <ProjectScope
+                label="Project access"
+                projects={projects}
+                value={oauthScope}
+                onChange={setOauthScope}
+              />
               <p>
                 {oauthWritable
                   ? "This agent can search and read knowledge, add sources, and create or update wiki pages."
                   : "This agent can search and read wiki pages, context, and captured sources."}
               </p>
               <p className="muted small">
-                You can revoke access in Settings & agents. This does not grant
-                access to API keys or administration.
+                You can change the projects or revoke access in Settings &
+                agents. This does not grant access to API keys or
+                administration.
               </p>
               <div className="actions">
                 {[true, false].map((allow) => (
                   <button
                     key={String(allow)}
                     className={allow ? "primary" : ""}
-                    disabled={busy}
+                    disabled={busy || (allow && oauthScope?.length === 0)}
                     onClick={() =>
                       void run(async () => {
                         const result = await api(
                           "/oauth/requests/" +
                             encodeURIComponent(oauthRequestId),
                           "POST",
-                          { allow, writable: oauthWritable },
+                          allow
+                            ? {
+                                allow,
+                                writable: oauthWritable,
+                                projects: oauthScope,
+                              }
+                            : { allow },
                         );
                         location.assign(result.redirect_uri);
                       })
@@ -1211,6 +1241,9 @@ function App() {
                     <div className="actions">
                       {!page.read_only && (
                         <>
+                          <button onClick={() => setHistoryOpen(true)}>
+                            <History size={15} /> History
+                          </button>
                           <button
                             disabled={project.archived}
                             onClick={() =>
@@ -1942,9 +1975,11 @@ function App() {
                     const d = await api("/clients", "POST", {
                       label: clientLabel,
                       writable,
+                      projects: clientScope,
                     });
                     setNewToken(d.token);
                     setClientLabel("");
+                    setClientScope(null);
                     setClients((await api("/clients")).items);
                   });
                 }}
@@ -1971,7 +2006,16 @@ function App() {
                     </select>
                   </label>
                 </div>
-                <button className="primary" disabled={busy}>
+                <ProjectScope
+                  label="Project access"
+                  projects={projects}
+                  value={clientScope}
+                  onChange={setClientScope}
+                />
+                <button
+                  className="primary"
+                  disabled={busy || clientScope?.length === 0}
+                >
                   <Plus size={16} /> Create client token
                 </button>
               </form>
@@ -2007,21 +2051,66 @@ function App() {
                           : c.writable
                             ? "Read and write"
                             : "Read-only"}{" "}
-                        · {fmtDate(c.created)}
+                        · {scopeSummary(c.projects, projects)} ·{" "}
+                        {fmtDate(c.created)}
                       </small>
                     </span>
-                    <button
-                      disabled={!!c.revoked || busy}
-                      onClick={() =>
-                        void run(async () => {
-                          await api("/clients/" + c.id, "DELETE");
-                          setClients((await api("/clients")).items);
-                          setNotice("Connection revoked.");
-                        })
-                      }
-                    >
-                      Revoke
-                    </button>
+                    <span className="client-actions">
+                      <button
+                        disabled={!!c.revoked || busy}
+                        aria-label={"Change projects for " + c.label}
+                        onClick={() =>
+                          setScopeEdit(
+                            scopeEdit?.id === c.id
+                              ? null
+                              : { id: c.id, projects: c.projects },
+                          )
+                        }
+                      >
+                        Projects
+                      </button>
+                      <button
+                        disabled={!!c.revoked || busy}
+                        onClick={() =>
+                          void run(async () => {
+                            await api("/clients/" + c.id, "DELETE");
+                            setClients((await api("/clients")).items);
+                            setScopeEdit(null);
+                            setNotice("Connection revoked.");
+                          })
+                        }
+                      >
+                        Revoke
+                      </button>
+                    </span>
+                    {scopeEdit && scopeEdit.id === c.id && (
+                      <div className="client-scope">
+                        <ProjectScope
+                          label={"Project access for " + c.label}
+                          projects={projects}
+                          value={scopeEdit.projects}
+                          onChange={(value) =>
+                            setScopeEdit({ id: c.id, projects: value })
+                          }
+                        />
+                        <button
+                          className="primary"
+                          disabled={busy || scopeEdit.projects?.length === 0}
+                          onClick={() =>
+                            void run(async () => {
+                              await api("/clients/" + c.id, "PATCH", {
+                                projects: scopeEdit.projects,
+                              });
+                              setClients((await api("/clients")).items);
+                              setScopeEdit(null);
+                              setNotice("Projects updated.");
+                            })
+                          }
+                        >
+                          Save projects
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -2141,6 +2230,21 @@ function App() {
             )}
           </section>
         </div>
+      )}
+      {historyOpen && page && project && (
+        <PageHistory
+          prefix={prefix}
+          conceptId={page.concept_id}
+          currentRevision={page.revision}
+          readOnly={project.archived}
+          onClose={() => setHistoryOpen(false)}
+          onRestored={(restored) => {
+            setPage(restored);
+            setHistoryOpen(false);
+            setNotice("Version restored as a new protected edit.");
+            void refreshProject();
+          }}
+        />
       )}
       {review && (
         <div className="modal-backdrop">

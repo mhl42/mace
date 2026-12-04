@@ -53,8 +53,10 @@ def begin(client, app, **changes):
     return parse_qs(urlsplit(response.headers["location"]).query)["oauth_request"][0]
 
 
-def approve(client, request_id, writable=False):
-    response = client.post("/api/oauth/requests/" + request_id, json={"allow": True, "writable": writable})
+def approve(client, request_id, writable=False, **decision):
+    response = client.post(
+        "/api/oauth/requests/" + request_id, json={"allow": True, "writable": writable, **decision}
+    )
     assert response.status_code == 200, response.text
     params = parse_qs(urlsplit(response.json()["redirect_uri"]).query)
     assert params["state"] == ["keep-this-state"]
@@ -397,3 +399,49 @@ def test_unregistered_redirects_and_oversized_registration_are_rejected(client):
     assert response.status_code == 400 and "location" not in response.headers
     response = client.post("/register", content=b"x" * 65537, headers={"Content-Type": "application/json"})
     assert response.status_code == 413
+
+
+def test_owner_limits_an_oauth_grant_to_selected_projects(client):
+    allowed, other = (
+        client.post("/api/projects", json={"name": name}).json()["id"] for name in ("Client A", "Client B")
+    )
+    app = register(client)
+    request_id = begin(client, app, scope=f"{READ} {WRITE}")
+    path = "/api/oauth/requests/" + request_id
+    # A bad selection is refused before the approval is consumed.
+    for bad, status in (([], 400), (["00000000-0000-4000-8000-000000000000"], 404)):
+        refused = client.post(path, json={"allow": True, "writable": True, "projects": bad})
+        assert refused.status_code == status
+    assert client.get(path).status_code == 200
+    tokens = exchange(client, app, approve(client, request_id, True, projects=[allowed])).json()
+
+    def reach(token):
+        listed = call(client, token).json()["result"]["structuredContent"]["items"]
+        hidden = call(client, token, "get_project", {"project_id": other}).json()["result"]
+        return [p["id"] for p in listed], hidden
+
+    ids, hidden = reach(tokens["access_token"])
+    assert ids == [allowed]
+    assert hidden["isError"] and hidden["structuredContent"]["error"]["code"] == "PROJECT_NOT_FOUND"
+    resource = client.post(
+        "/mcp",
+        headers={
+            "Authorization": "Bearer " + tokens["access_token"],
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-11-25",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "resources/read",
+            "params": {"uri": f"mace://projects/{other}/index"},
+        },
+    ).json()
+    assert "result" not in resource and "Knowledge index" not in str(resource)
+    # The scope belongs to the grant: a refreshed token cannot widen it.
+    renewed = refresh(client, app, tokens["refresh_token"]).json()
+    assert reach(renewed["access_token"])[0] == [allowed]
+    grant = next(c for c in client.get("/api/clients").json()["items"] if c["method"] == "oauth")
+    assert grant["projects"] == [allowed]
+    assert client.patch("/api/clients/" + grant["id"], json={"projects": [other]}).status_code == 200
+    assert reach(renewed["access_token"])[0] == [other]

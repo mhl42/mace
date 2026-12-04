@@ -15,7 +15,7 @@ from starlette.datastructures import Headers
 
 from . import desktop, extract
 from .archives import MAX_ARCHIVE, export_project, import_project
-from .auth import BROWSER_SESSION_SECONDS, OWNER, Credentials, principal_context
+from .auth import BROWSER_SESSION_SECONDS, MAX_SCOPE_PROJECTS, OWNER, Credentials, principal_context
 from .errors import MaceError
 from .fetch import MAX_INPUT
 from .jobs import Jobs
@@ -73,14 +73,26 @@ class Protection(StrictModel):
     protected: bool
 
 
+class Restore(StrictModel):
+    concept_id: str
+    seq: int
+    expected_revision: str | None = None
+
+
 class ClientCreate(StrictModel):
     label: str
     writable: bool = False
+    projects: list[str] | None = Field(default=None, max_length=MAX_SCOPE_PROJECTS)
+
+
+class ClientScope(StrictModel):
+    projects: list[str] | None = Field(max_length=MAX_SCOPE_PROJECTS)
 
 
 class OAuthDecision(StrictModel):
     allow: bool
     writable: bool = False
+    projects: list[str] | None = Field(default=None, max_length=MAX_SCOPE_PROJECTS)
 
 
 class SettingsUpdate(StrictModel):
@@ -500,6 +512,22 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
             "update_page", OWNER, project_id=project_id, **data.model_dump(exclude={"idempotency_key"})
         )
 
+    @app.get("/api/projects/{project_id}/history")
+    def history(project_id: str, concept_id: str, cursor: str | None = None, limit: int = 100):
+        return store.history(project_id, concept_id, cursor, limit)
+
+    @app.delete("/api/projects/{project_id}/history")
+    def clear_history(project_id: str, concept_id: str):
+        return store.clear_history(project_id, concept_id)
+
+    @app.get("/api/projects/{project_id}/history/{seq}")
+    def revision(project_id: str, seq: int, concept_id: str):
+        return store.read_revision(project_id, concept_id, seq)
+
+    @app.post("/api/projects/{project_id}/restore")
+    def restore(project_id: str, data: Restore):
+        return store.restore_revision(project_id, **data.model_dump())
+
     @app.post("/api/projects/{project_id}/protection")
     def protection(project_id: str, data: Protection):
         return store.set_protection(project_id, **data.model_dump())
@@ -648,6 +676,10 @@ def create_app(data_dir, port=7820, start_workers=True, provider=None, announce=
     @app.post("/api/clients")
     def create_client(data: ClientCreate):
         return credentials.create_client(**data.model_dump())
+
+    @app.patch("/api/clients/{client_id}")
+    def scope_client(client_id: str, data: ClientScope):
+        return credentials.set_projects(client_id, data.projects)
 
     @app.delete("/api/clients/{client_id}")
     def revoke(client_id: str):

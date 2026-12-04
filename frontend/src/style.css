@@ -1321,6 +1321,88 @@ code {
 .client button {
   font-size: 11px;
 }
+.client {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.client-actions {
+  display: flex;
+  gap: 8px;
+}
+.client-scope {
+  flex-basis: 100%;
+}
+.project-scope {
+  margin: 14px 0;
+}
+.project-scope fieldset {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin-top: 10px;
+  padding: 10px 14px;
+  max-height: 220px;
+  overflow: auto;
+}
+.project-scope legend {
+  font-size: 11px;
+  padding: 0 6px;
+}
+.project-scope .check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+  margin-bottom: 0;
+  padding: 4px 0;
+}
+.project-scope .check input {
+  width: auto;
+  flex: none;
+  margin: 0;
+  padding: 0;
+}
+.history-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) 2fr;
+  gap: 24px;
+  align-items: start;
+}
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.history-item {
+  text-align: left;
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+}
+.history-item.selected {
+  border-color: var(--green, #2f6b4f);
+  background: #f2f7ee;
+}
+.history-item strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+}
+.history-item small {
+  display: block;
+  color: #8a9a7f;
+  font-size: 10px;
+  margin-top: 3px;
+}
+.history-detail pre {
+  max-height: 380px;
+  margin: 10px 0;
+}
+.history-detail .diff .added {
+  background: #e3f3df;
+}
+.history-detail .diff .removed {
+  background: #fbe6e2;
+}
 .modal-backdrop {
   position: fixed;
   inset: 0;

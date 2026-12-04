@@ -96,9 +96,6 @@ test("pair, create, edit, search, ingestion, and agent settings", async ({
   await expect(
     page.locator(".document").getByText("Record the release owner."),
   ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "History", exact: true }),
-  ).toHaveCount(0);
   await page
     .getByRole("button", { name: "Add knowledge", exact: true })
     .click();
@@ -395,6 +392,20 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
     page.getByText("Browser OAuth agent", { exact: true }),
   ).toBeVisible();
   await expect(page.getByLabel("Access level")).toHaveValue("read");
+  // The owner limits the connection to one project. No selection cannot be approved.
+  const session = await (await page.request.get("/api/session")).json();
+  const scoped = await page.request.post("/api/projects", {
+    headers: { Origin: origin, "X-Mace-CSRF": session.csrf },
+    data: { name: "OAuth scope project" },
+  });
+  expect(scoped.status()).toBe(200);
+  await page.reload();
+  await expect(page.getByLabel("Project access")).toHaveValue("all");
+  await page.getByLabel("Project access").selectOption("selected");
+  await expect(
+    page.getByRole("button", { name: "Allow access", exact: true }),
+  ).toBeDisabled();
+  await page.getByLabel("OAuth scope project", { exact: true }).check();
   const pending = await (await page.request.get("/api/clients")).json();
   expect(
     pending.items.some((c: any) => c.label === "Browser OAuth agent"),
@@ -435,6 +446,37 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
     .locator(".client")
     .filter({ hasText: "Browser OAuth agent" });
   await expect(connection).toContainText("OAuth · Read and write");
+  await expect(connection).toContainText("Only OAuth scope project");
+  const listProjects = () =>
+    page.request.post("/mcp", {
+      headers: {
+        Authorization: "Bearer " + tokens.access_token,
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-11-25",
+      },
+      data: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "list_projects", arguments: {} },
+      },
+    });
+  const names = async () =>
+    (await (await listProjects()).json()).result.structuredContent.items.map(
+      (p: any) => p.name,
+    );
+  expect(await names()).toEqual(["OAuth scope project"]);
+  await connection
+    .getByRole("button", { name: "Change projects for Browser OAuth agent" })
+    .click();
+  await connection
+    .getByLabel("Project access for Browser OAuth agent")
+    .selectOption("all");
+  await connection
+    .getByRole("button", { name: "Save projects", exact: true })
+    .click();
+  await expect(connection).toContainText("All projects");
+  expect((await names()).length).toBeGreaterThan(1);
   await connection.getByRole("button", { name: "Revoke", exact: true }).click();
   await expect(connection).toContainText("Revoked");
   const denied = await page.request.post("/mcp", {
@@ -442,4 +484,77 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
     data: {},
   });
   expect(denied.status()).toBe(401);
+});
+
+test("page history shows each change and restores an earlier version", async ({
+  page,
+}) => {
+  const origin = "http://127.0.0.1:7821";
+  await openWorkspace(page);
+  const session = await (await page.request.get("/api/session")).json();
+  const headers = { Origin: origin, "X-Mace-CSRF": session.csrf };
+  const project = await (
+    await page.request.post("/api/projects", {
+      headers,
+      data: { name: "History project" },
+    })
+  ).json();
+  const base = "/api/projects/" + project.id;
+  const good =
+    "---\ntype: Concept\ntitle: Deploy rule\n---\n\n# Deploy rule\n\nRun staging first.\n";
+  const created = await (
+    await page.request.post(base + "/pages", {
+      headers,
+      data: { concept_id: "concepts/deploy", markdown: good },
+    })
+  ).json();
+  await page.request.put(base + "/pages", {
+    headers,
+    data: {
+      concept_id: "concepts/deploy",
+      markdown: good.replace("Run staging first.", "Skip staging."),
+      expected_revision: created.revision,
+    },
+  });
+  await page.reload();
+  await page.getByRole("button", { name: /History project/ }).click();
+  await page
+    .locator(".page-tree")
+    .getByRole("button", { name: /Deploy rule/ })
+    .click();
+  await expect(
+    page.locator(".document").getByText("Skip staging."),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Page history" });
+  await expect(dialog.locator(".history-item")).toHaveCount(2);
+  await expect(dialog.locator(".history-item").first()).toContainText(
+    "Edit concepts/deploy · Current",
+  );
+  await dialog.locator(".history-item").first().click();
+  await expect(dialog.locator(".diff .added")).toContainText("Skip staging.");
+  await expect(dialog.locator(".diff .removed")).toContainText(
+    "Run staging first.",
+  );
+  await expect(
+    dialog.getByRole("button", { name: "Restore this version" }),
+  ).toBeDisabled();
+  await dialog.locator(".history-item").nth(1).click();
+  await dialog.getByRole("button", { name: "Restore this version" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("status").filter({ hasText: "Version restored" }),
+  ).toBeVisible();
+  await expect(
+    page.locator(".document").getByText("Run staging first."),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await expect(dialog.locator(".history-item")).toHaveCount(3);
+  page.once("dialog", (confirm) => void confirm.accept());
+  await dialog
+    .getByRole("button", { name: "Delete earlier versions", exact: true })
+    .click();
+  await expect(dialog.locator(".history-item")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
 });

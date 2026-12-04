@@ -1,6 +1,7 @@
 """Authoritative files, recoverable publication, and rebuildable SQLite retrieval."""
 
 import base64
+import difflib
 import fcntl
 import json
 import os
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from . import okf
 from .errors import MaceError
+from .limits import PAGE_REVISIONS, REVISION_BYTES
 from .util import atomic_write, digest, dumps, fsync_dir, now, page_path, paginate, safe_path, token_count
 
 LOG_ENTRIES = 1000
@@ -61,11 +63,17 @@ class Store:
             CREATE INDEX IF NOT EXISTS edges_target ON edges(project,target);
             CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, project TEXT, state TEXT, data TEXT);
             CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, label TEXT, hash TEXT UNIQUE,
-                writable INTEGER, revoked INTEGER DEFAULT 0, created TEXT);
+                writable INTEGER, revoked INTEGER DEFAULT 0, created TEXT, projects TEXT);
+            CREATE TABLE IF NOT EXISTS revisions (seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT,
+                id TEXT, revision TEXT, data BLOB, at TEXT, actor TEXT, message TEXT);
+            CREATE INDEX IF NOT EXISTS revisions_page ON revisions(project,id,seq);
             CREATE TABLE IF NOT EXISTS browser_sessions (hash TEXT PRIMARY KEY, csrf TEXT, expires INTEGER);
             CREATE TABLE IF NOT EXISTS receipts (project TEXT, key TEXT, data TEXT,
                 PRIMARY KEY(project,key));
         """)
+        if "projects" not in {row["name"] for row in self.db.execute("PRAGMA table_info(clients)")}:
+            # Connections made before project scopes keep access to every project.
+            self.db.execute("ALTER TABLE clients ADD COLUMN projects TEXT")
         if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
             self.db.execute("DELETE FROM search")
             for row in self.db.execute("SELECT rowid,* FROM pages WHERE diagnostic IS NULL").fetchall():
@@ -160,12 +168,12 @@ class Store:
                 ).fetchone()[0]
             return p
 
-    def projects(self, cursor=None, limit=100):
+    def projects(self, cursor=None, limit=100, only=None):
         with self._registry_lock:
             ids = [
                 p.name
                 for p in (self.root / "projects").iterdir()
-                if (p / "project.json").is_file() and not p.is_symlink()
+                if (p / "project.json").is_file() and not p.is_symlink() and (only is None or p.name in only)
             ]
         items = [self.project(i) for i in ids]
         return paginate(sorted(items, key=lambda p: (p["name"].lower(), p["id"])), cursor, limit)
@@ -265,7 +273,7 @@ class Store:
         try:
             self._apply(root, record)
             self._save_receipt(project_id, record)
-            self._index_changes(project_id, changes)
+            self._index_changes(project_id, changes, actor, message, record["at"])
             journal.unlink()
             fsync_dir(journal.parent)
         except BaseException:
@@ -286,6 +294,9 @@ class Store:
                         rel: base64.b64decode(encoded, validate=True) if encoded is not None else None
                         for rel, encoded in record["after"].items()
                     },
+                    record.get("actor"),
+                    record.get("message"),
+                    record.get("at"),
                 )
             except OSError:
                 raise  # Storage is unavailable. Keep the journal and try again on the next start.
@@ -298,7 +309,51 @@ class Store:
             journal.unlink()
             fsync_dir(journal.parent)
 
-    def _index_changes(self, project_id, changes):
+    def _record_revision(self, db, project_id, cid, old, data, actor, message, at):
+        """Append one page state to the bounded history.
+
+        This runs with the index update, after the commit point and during recovery,
+        so it must not raise for page content and must tolerate a replay.
+        """
+        if okf.reserved(cid + ".md") or cid.startswith(("references/", "assets/")):
+            return  # Generated pages are rebuilt, and source captures are immutable versions.
+        last = db.execute(
+            "SELECT revision FROM revisions WHERE project=? AND id=? ORDER BY seq DESC LIMIT 1",
+            (project_id, cid),
+        ).fetchone()
+        known = last["revision"] if last else (old["revision"] if old else None)
+        new = digest(data) if data is not None else None
+        if new == known and (last or old or data is None):
+            return
+        rows = []
+        if last is None and old is not None:
+            # A page from before the history existed: keep the state that this change replaces.
+            before = old["markdown"].encode()
+            if digest(before) == old["revision"]:
+                rows.append((old["revision"], before, "unknown", "Content before history started"))
+        # A file that is too large to be a valid page is recorded without its bytes.
+        stored = data if data is None or len(data) <= okf.MAX_PAGE_BYTES else None
+        rows.append((new, stored, actor or "unknown", message or ""))
+        db.executemany(
+            "INSERT INTO revisions(project,id,revision,data,at,actor,message) VALUES (?,?,?,?,?,?,?)",
+            [(project_id, cid, revision, blob, at or now(), who, why) for revision, blob, who, why in rows],
+        )
+        total = 0
+        for count, row in enumerate(
+            db.execute(
+                "SELECT seq,length(data) AS size FROM revisions WHERE project=? AND id=? ORDER BY seq DESC",
+                (project_id, cid),
+            ).fetchall()
+        ):
+            total += row["size"] or 0
+            if count and (count >= PAGE_REVISIONS or total > REVISION_BYTES):
+                db.execute(
+                    "DELETE FROM revisions WHERE project=? AND id=? AND seq<=?",
+                    (project_id, cid, row["seq"]),
+                )
+                break
+
+    def _index_changes(self, project_id, changes, actor=None, message=None, at=None):
         with self.sql() as db:
             for rel, data in changes.items():
                 if not rel.startswith("wiki/") or not rel.endswith(".md"):
@@ -306,8 +361,9 @@ class Store:
                 cid = rel[5:-3]
                 db.execute("DELETE FROM edges WHERE project=? AND source=?", (project_id, cid))
                 old_row = db.execute(
-                    "SELECT rowid FROM pages WHERE project=? AND id=?", (project_id, cid)
+                    "SELECT rowid,revision,markdown FROM pages WHERE project=? AND id=?", (project_id, cid)
                 ).fetchone()
+                self._record_revision(db, project_id, cid, old_row, data, actor, message, at)
                 if old_row:
                     db.execute("DELETE FROM search WHERE rowid=?", (old_row["rowid"],))
                     db.execute("DELETE FROM pages WHERE rowid=?", (old_row["rowid"],))
@@ -377,7 +433,7 @@ class Store:
                 changes["wiki/" + cid + ".md"] = None
             if changes:
                 # Observe only: never rewrite an external file, including an invalid one.
-                self._index_changes(project_id, changes)
+                self._index_changes(project_id, changes, "external:filesystem", "External change observed")
                 p = json.loads((root / "project.json").read_text())
                 p.update(revision=str(uuid.uuid4()), updated_at=now())
                 atomic_write(root / "project.json", dumps(p).encode())
@@ -593,7 +649,15 @@ class Store:
             return {"project_id": project_id, "project_revision": p["revision"], "pages": list(pages)}
 
     def write_page(
-        self, project_id, concept_id, markdown, expected_revision, actor="human:owner", create=False, key=None
+        self,
+        project_id,
+        concept_id,
+        markdown,
+        expected_revision,
+        actor="human:owner",
+        create=False,
+        key=None,
+        message=None,
     ):
         with self.lock(project_id):
             rel = page_path(concept_id)
@@ -621,7 +685,7 @@ class Store:
                 {concept_id: okf.render(meta, body)},
                 {concept_id: None if create else expected_revision},
                 actor,
-                f"{'Create' if create else 'Edit'} {concept_id}",
+                message or f"{'Create' if create else 'Edit'} {concept_id}",
                 key=key,
                 request_hash=digest(markdown.encode()),
             )
@@ -644,6 +708,110 @@ class Store:
                 "SELECT data FROM receipts WHERE project=? AND key=?", (project_id, key)
             ).fetchone()
         return json.loads(row["data"]) if row else None
+
+    def _revision(self, db, project_id, concept_id, seq):
+        row = db.execute(
+            "SELECT * FROM revisions WHERE project=? AND id=? AND seq=?", (project_id, concept_id, seq)
+        ).fetchone()
+        if row is None:
+            raise MaceError("PAGE_NOT_FOUND", "Revision not found.", 404)
+        return row
+
+    def history(self, project_id, concept_id, cursor=None, limit=100):
+        """List the retained states of one page, newest first, without their content."""
+        page_path(concept_id)
+        with self.lock(project_id):
+            self.project(project_id)
+            with self.sql() as db:
+                rows = db.execute(
+                    """SELECT r.seq,r.revision,r.at,r.actor,r.message,length(r.data) AS size,c.label
+                    FROM revisions r LEFT JOIN clients c ON r.actor='agent:' || c.id
+                    WHERE r.project=? AND r.id=? ORDER BY r.seq DESC""",
+                    (project_id, concept_id),
+                ).fetchall()
+            items = [
+                {
+                    "seq": r["seq"],
+                    "revision": r["revision"],
+                    "at": r["at"],
+                    "actor": r["actor"],
+                    "actor_label": r["label"],
+                    "message": r["message"],
+                    "size": r["size"],
+                    "deleted": r["revision"] is None,
+                    "current": position == 0,
+                }
+                for position, r in enumerate(rows)
+            ]
+            return {"project_id": project_id, "concept_id": concept_id, **paginate(items, cursor, limit)}
+
+    def read_revision(self, project_id, concept_id, seq):
+        """Read one retained state and the change that it made to the state before it."""
+        page_path(concept_id)
+        with self.lock(project_id):
+            self.project(project_id)
+            with self.sql() as db:
+                row = self._revision(db, project_id, concept_id, seq)
+                before = db.execute(
+                    "SELECT data FROM revisions WHERE project=? AND id=? AND seq<? ORDER BY seq DESC LIMIT 1",
+                    (project_id, concept_id, seq),
+                ).fetchone()
+            text = row["data"].decode("utf-8", "replace") if row["data"] is not None else None
+            old = before["data"].decode("utf-8", "replace") if before and before["data"] is not None else ""
+            return {
+                "project_id": project_id,
+                "concept_id": concept_id,
+                "seq": row["seq"],
+                "revision": row["revision"],
+                "at": row["at"],
+                "actor": row["actor"],
+                "message": row["message"],
+                "deleted": row["revision"] is None,
+                "markdown": text,
+                "diff": "\n".join(
+                    difflib.unified_diff(
+                        old.splitlines(), (text or "").splitlines(), "before", "this revision", lineterm=""
+                    )
+                ),
+            }
+
+    def restore_revision(self, project_id, concept_id, seq, expected_revision=None):
+        """Publish a retained state again as a new protected owner edit."""
+        page_path(concept_id)
+        with self.lock(project_id):
+            self.project(project_id)
+            with self.sql() as db:
+                row = self._revision(db, project_id, concept_id, seq)
+                exists = db.execute(
+                    "SELECT 1 FROM pages WHERE project=? AND id=?", (project_id, concept_id)
+                ).fetchone()
+            try:
+                if row["data"] is None:
+                    raise ValueError()
+                markdown = row["data"].decode("utf-8")
+            except ValueError:
+                raise MaceError("VALIDATION_ERROR", "This revision has no content to restore.") from None
+            return self.write_page(
+                project_id,
+                concept_id,
+                markdown,
+                expected_revision,
+                create=not exists,
+                message=f"Restore {concept_id} to revision {seq}",
+            )
+
+    def clear_history(self, project_id, concept_id):
+        """Permanently drop the earlier states of one page. The newest state stays."""
+        page_path(concept_id)
+        with self.lock(project_id):
+            self.project(project_id)
+            with self.sql() as db:
+                db.execute(
+                    """DELETE FROM revisions WHERE project=?1 AND id=?2 AND seq<
+                    (SELECT max(seq) FROM revisions WHERE project=?1 AND id=?2)""",
+                    (project_id, concept_id),
+                )
+            return self.history(project_id, concept_id)
 
     def set_protection(self, project_id, concept_id, expected_revision, protected):
         with self.lock(project_id):

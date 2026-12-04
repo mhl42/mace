@@ -311,9 +311,9 @@ def apply(root, record):
     real_apply(root, record)
     if stage == 'all_files': os._exit(91)
 
-def index(pid, changes):
+def index(pid, changes, *attribution):
     if stage == 'before_index': os._exit(91)
-    real_index(pid, changes)
+    real_index(pid, changes, *attribution)
     if stage == 'after_index': os._exit(91)
 
 def receipt(pid, record):
@@ -336,6 +336,11 @@ s.publish(pid, {'concepts/a': md, 'concepts/b': md}, {'concepts/a': None, 'conce
     else:
         assert {"concepts/a", "concepts/b"} <= ids
         assert recovered.receipt(pid, "crash")
+        # Replay records the publication once, with its attribution, at each crash point.
+        for cid in ("concepts/a", "concepts/b"):
+            assert [(i["actor"], i["message"]) for i in recovered.history(pid, cid)["items"]] == [
+                ("test", "Crash transaction")
+            ]
         assert "wiki/concepts/a.md" in recovered.receipt(pid, "crash")["paths"]
         assert not (recovered.project_dir(pid) / "history").exists()
     recovered.close()

@@ -23,7 +23,7 @@ The knowledge lives in ordinary Markdown files using the Open Knowledge Format (
 | Confidential documents | Named owner-scoped encrypted vaults with independent passphrases, optional PDF/OCR/model field extraction, encrypted backups, and approved agent imports/disclosures. |
 | Ingestion | File uploads and public HTTP(S) URLs; extraction followed by OpenAI-assisted wiki synthesis. |
 | OpenAI setup | API key and model configured in UI Settings. The key stays server-side. This reflects the clarified requirement: UI, not URL. |
-| Reading and editing | Search, project tree, Markdown reader, citations, backlinks, raw Markdown editor, preview, and conflict handling. Only the current page is stored; page history and restore are omitted. |
+| Reading and editing | Search, project tree, Markdown reader, citations, backlinks, raw Markdown editor, preview, and conflict handling. Each concept page keeps a bounded local history with the actor of each change; the owner can inspect, restore, or delete earlier versions. |
 | Agent interface | Streamable HTTP MCP, including read/search/context tools and controlled page/source writes. |
 | Search | Local full-text search and link traversal. Embeddings are deferred. |
 | Automatic updates | Publish validated ingestion results automatically; preserve human edits and surface conflicts for review. |
@@ -105,7 +105,7 @@ Runtime data lives outside the source checkout. This layout illustrates project 
 
 Original files retain their bytes, original filename, MIME type, and hash. Inside the bundle their payloads use `.bin` filenames so an uploaded `README.md` is not accidentally interpreted as an untyped OKF concept. Download restores the original filename and content type. Reference pages contain normalized extracted content with typed frontmatter, a link to the captured payload, and source metadata. Long sources may be split into numbered typed reference pages with a manifest reference page.
 
-Application documentation, prompts, and temporary Markdown stay outside `wiki/`. Page snapshots are not retained. All Markdown under `wiki/` must satisfy the bundle rules, including reference pages. Agents see source pages as untrusted evidence, not operating instructions.
+Application documentation, prompts, and temporary Markdown stay outside `wiki/`. Earlier page versions are kept in the operational database, not in the bundle. All Markdown under `wiki/` must satisfy the bundle rules, including reference pages. Agents see source pages as untrusted evidence, not operating instructions.
 
 ### 5.3 MACE authoring conventions
 
@@ -223,8 +223,9 @@ Use the official OpenAI endpoint in the MVP. Provider-neutral application interf
 | Ingestion | File drop/select, URL batch entry, limits, queue progress, retry/cancel, and resulting-page links. |
 | Page reader | Headings, lists, tables, code blocks, footnotes, internal links, backlinks, metadata, trust/freshness indicators, and source access. |
 | Page editor | Raw Markdown and frontmatter, preview, validation feedback, explicit Save/Cancel, unsaved-change warning, and stale-write conflict handling. |
+| Page history | Changes to one concept page, newest first, with actor, time, message, and a diff against the version before; restore a version as a new protected owner edit; delete earlier versions. |
 | Review | Conflicting change sets with before/after/source views; accept, edit, or reject. |
-| Settings | OpenAI key/model/budgets, connection status, service information, and MCP client-token creation/revocation. |
+| Settings | OpenAI key/model/budgets, connection status, service information, MCP client-token creation/revocation, and the project selection of each connection. |
 | Vault | Named-vault creation/selection with independent passphrase/recovery unlocking; optional field extraction and review; progress/errors beside import controls; early size warnings; encrypted document/catalog storage; agent approvals; rename/delete; per-vault backup/restore. |
 | Vault approval page | Opened by the service or reached from the workspace's pending-request list, never from a link supplied to an agent. Named-vault selection, local unlocking, document/field review, and explicit import/disclosure approval or denial. Shows an unknown requested vault name to the owner. Clear local secrets after a decision. |
 
@@ -242,9 +243,9 @@ Desktop browsers are the primary target, with usable narrow-screen layouts. Prov
 
 Expose `http://127.0.0.1:7820/mcp` using Streamable HTTP. Use the official Python MCP SDK and pin a tested dependency version at implementation time. Target the published [2026-07-28 transport revision](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http), with SDK-supported 2025-11-25 compatibility tested for older local clients. Do not assume all clients support the same protocol era. If the chosen SDK cannot provide both, resolve and document the supported compatibility matrix before release.
 
-MCP clients authenticate with a local bearer token, separate from the OpenAI key. Each client has an audit label and a read-only or read/write capability. These are local integration credentials for one owner, not a multi-user roles system. Agent writes are an explicit capability selected when creating the token; read-only is the default. Long-running ingestion returns a job ID promptly and uses polling for status.
+MCP clients authenticate with a local bearer token, separate from the OpenAI key. Each client has an audit label, a read-only or read/write capability, and a project scope: all projects (which includes later ones) or 1–200 projects that the owner selects. The owner can change the scope of a connection at any time, and the next request uses it. A project outside the scope gives the same `PROJECT_NOT_FOUND` result as an unknown ID for each operation, and `list_projects` omits it. These are local integration credentials for one owner, not a multi-user roles system. Agent writes are an explicit capability selected when creating the token; read-only is the default. Long-running ingestion returns a job ID promptly and uses polling for status.
 
-OAuth connections use authorization code with S256 PKCE and the paired browser as the owner login for explicit consent. No external identity account is required. MCP discovery advertises local protected-resource and authorization-server metadata, dynamic client registration, token refresh, and revocation. The owner explicitly approves each connection as read-only (`mace:read`) or, when requested by the client, read/write (`mace:read mace:write`). Agents never gain browser administration access. Existing manually configured client tokens continue to work.
+OAuth connections use authorization code with S256 PKCE and the paired browser as the owner login for explicit consent. No external identity account is required. MCP discovery advertises local protected-resource and authorization-server metadata, dynamic client registration, token refresh, and revocation. The owner explicitly approves each connection as read-only (`mace:read`) or, when requested by the client, read/write (`mace:read mace:write`), and selects all projects or specific projects. The project scope belongs to the grant, not to an OAuth scope string, so a refresh cannot change it. Agents never gain browser administration access. Existing manually configured client tokens continue to work.
 
 OAuth authorization requests expire after ten minutes; codes are single-use and expire after two minutes. Access tokens expire after fifteen minutes. Refresh tokens expire after thirty days and rotate on use; replay revokes the connection. Codes, access tokens, and refresh tokens are stored as hashes. Client registration secrets required by the SDK are kept only in the owner-protected operational database. Grants, refresh credentials, and remembered owner browsers survive restart. Approval requires a paired owner session and CSRF validation, is single-use, and binds the requested client, redirect URI, resource, and permissions. Remembering the browser does not approve any new OAuth connection automatically. Unknown resources, unsafe callbacks, expired requests, cross-client exchanges, scope escalation, and replay are rejected. Owner Settings lists approved OAuth connections alongside manual client tokens and can revoke either immediately.
 
@@ -256,7 +257,7 @@ Names and JSON schemas are the application contract. Project collections are pag
 
 | Tool | Key inputs | Result / effect |
 | --- | --- | --- |
-| `list_projects` | cursor, limit | Available project IDs, names, descriptions, archive state. |
+| `list_projects` | cursor, limit | Project IDs, names, descriptions, and archive state for the projects in the connection's scope. |
 | `get_project` | project_id | Metadata, index summary, counts, current project revision. |
 | `list_pages` | project_id, path/type/tag filters, cursor | Page summaries and revisions. |
 | `read_page` | project_id, concept_id | Exact Markdown, metadata, revision, backlinks, and provenance. |
@@ -274,7 +275,7 @@ Names and JSON schemas are the application contract. Project collections are pag
 | `request_vault_import` | purpose, filename, base64 file, agent-extracted fields, optional title/tags/vault_name | Expiring request ID without an approval URL; requires write capability. Owner reviews and encrypts locally in the workspace. No MACE model call. |
 | `collect_vault_response` | request_id | Pending/denied status, one-time approved fields, base64 file, or import receipt, or a specific MCP delivery error. Only the requesting connection may collect it. |
 
-Knowledge file upload uses the browser/application API. Confidential vault imports also accept bounded base64 files through MCP. MCP does not accept arbitrary local filesystem paths. Clients cannot manage global secrets or tokens through these tools. Token identity supplies write attribution; a caller cannot claim another human's verification by passing a label. Imported `human:` metadata is displayed as an asserted provenance signal, not authenticated identity or authorization.
+Knowledge file upload uses the browser/application API. Confidential vault imports also accept bounded base64 files through MCP. MCP does not accept arbitrary local filesystem paths. Clients cannot manage global secrets or tokens through these tools, and no tool reads, restores, or deletes page history: a version that the owner replaced must not return to an agent's context. Token identity supplies write attribution; a caller cannot claim another human's verification by passing a label. Imported `human:` metadata is displayed as an asserted provenance signal, not authenticated identity or authorization.
 
 Expose read-only resources such as `mace://projects/{project_id}/index` and `mace://projects/{project_id}/pages/{concept_id}` with appropriate MIME types. Resource and tool reads enforce identical project and credential checks.
 
@@ -395,7 +396,7 @@ The MVP trusts the local OS account, but not arbitrary websites, source document
 - Treat LLM output as a proposal: validate paths, IDs, content schema, and changes before file writes. The synthesis model has no shell, unrestricted filesystem, or credential access.
 - Log job IDs, actor IDs, durations, counts, and sanitized error categories. Do not log full source text or prompts by default. Preserve audit attribution for page changes and client-token operations.
 
-Design an authorization function around `(principal, project, action)` from the outset. Today it resolves to the local owner and a client's capability. A future release can add user accounts and project owner/editor/viewer roles, enforce policy before retrieval/context assembly, and replace storage or job implementations behind the same interfaces. OKF frontmatter never grants access. Multi-user isolation must include search indexes, caches, exports, sources, and background jobs.
+Design an authorization function around `(principal, project, action)` from the outset. Today it resolves to the local owner, a client's capability, and the client's project scope. A future release can add user accounts and project owner/editor/viewer roles, enforce policy before retrieval/context assembly, and replace storage or job implementations behind the same interfaces. OKF frontmatter never grants access. Multi-user isolation must include search indexes, caches, exports, sources, and background jobs.
 
 Moving to a VPS requires authenticated remote sessions, TLS, remote MCP authorization, a secrets-management strategy, and operational backups before permitting public listeners. Merely changing the bind address is not the deployment plan.
 
