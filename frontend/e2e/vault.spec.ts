@@ -39,11 +39,16 @@ test("vault encrypts locally, recovers backups, and discloses only approved info
   await page
     .getByLabel("Extract fields with the configured model", { exact: true })
     .uncheck();
-  await page.getByLabel("Document file", { exact: true }).setInputFiles({
-    name: "oversized.pdf",
-    mimeType: "application/pdf",
-    buffer: Buffer.alloc(20 * 1024 * 1024 + 1),
-  });
+  // The 20 MiB buffer goes to the browser through the automation protocol.
+  // A slow runner needs more than the default action timeout for that.
+  await page.getByLabel("Document file", { exact: true }).setInputFiles(
+    {
+      name: "oversized.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.alloc(20 * 1024 * 1024 + 1),
+    },
+    { timeout: 60000 },
+  );
   await expect(page.getByRole("alert")).toContainText("20 MiB storage limit");
   await expect(
     page.getByRole("button", { name: "Encrypt and save document" }),
