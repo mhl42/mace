@@ -28,7 +28,7 @@ The knowledge lives in ordinary Markdown files using the Open Knowledge Format (
 | Search | Local full-text search and link traversal. Embeddings are deferred. |
 | Automatic updates | Publish validated ingestion results automatically; preserve human edits and surface conflicts for review. |
 | Suggested stack | Python/FastAPI backend, official Python MCP SDK, SQLite, React/TypeScript UI, pluggable document converters. |
-| Repository | Private `mhl42/mace`, containing the application, specification, tests, and documentation. |
+| Repository | Public `mhl42/mace`, containing the application, specification, tests, and documentation. |
 
 Future work includes multi-user authentication, project roles, cloud/VPS hosting, remote MCP deployment, semantic retrieval, and broader connectors. These are architectural considerations, not MVP deliverables.
 
