@@ -76,15 +76,32 @@ thing both pages are about) and quote one sentence verbatim from each page that 
 (a_quote from A, b_quote from B); quotes are copied exactly, never paraphrased. reason is one short
 sentence. For unrelated pairs leave topic and quotes empty. Answer every pair once, by its pair key."""
 
+# Tax numbers, URLs, e-mail addresses and company names. Each pattern reads a run of characters
+# once, whatever the page holds. After a tax keyword, spaces go to the "no." or "number" that
+# follows or to the separator, never split between the two. An address or a name can start at
+# every word boundary of one run ("a.a.a.", "A-A-A-") and would read the rest of the run from
+# each. When the first start of such a run finds nothing, no later start in it can, so the
+# pattern then takes the rest of the run with an empty first group and the scan goes on behind
+# it. What the patterns find is what they found before.
 IDENTIFIERS = (
     re.compile(
-        r"\b(?:VAT|IVA|USt-?IdNr\.?|TVA|BTW|GST|ABN|EIN)\s*(?:no\.?|number|nr\.?|#)?[:\s]*([A-Z]{0,2}\s?[0-9][0-9A-Z .-]{6,16}[0-9A-Z])",
+        r"\b(?:VAT|IVA|USt-?IdNr\.?|TVA|BTW|GST|ABN|EIN)(?:\s*(?:no\.?|number|nr\.?|#))?[:\s]*([A-Z]{0,2}\s?[0-9][0-9A-Z .-]{6,16}[0-9A-Z])",
         re.I,
     ),
     re.compile(r"\bhttps?://[^\s)\]>\"']+", re.I),
-    re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I),
+    # The first group holds the address, and the second, empty, is set only behind one. Without an
+    # address, the rest of a run that has another word boundary in it.
     re.compile(
-        r"\b((?:[A-Z][\w&'-]+\s){0,3}[A-Z][\w&'-]+)\s+(?:Inc|Ltd|LLC|GmbH|AG|S\.?p\.?A|S\.?r\.?l|SA|SAS|BV|NV|plc|Oy|AB|ApS)\b\.?"
+        r"\b([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b()|)"
+        r"(?:\2|(?:[A-Z0-9_]+[.%+-]|[.%+-]+[A-Z0-9_])[A-Z0-9._%+-]*)",
+        re.I,
+    ),
+    # The first group holds the name, and the second its legal form. Without a name, the rest of a
+    # word that has a capital behind a "-", "'" or "&" in it.
+    re.compile(
+        r"\b(?=[A-Z])((?:[A-Z][\w&'-]+\s){0,3}[A-Z][\w&'-]+"
+        r"(?=\s+(Inc|Ltd|LLC|GmbH|AG|S\.?p\.?A|S\.?r\.?l|SA|SAS|BV|NV|plc|Oy|AB|ApS)\b)|)"
+        r"(?:\s+\2\.?|[A-Z][\w&'-]*[&'-][A-Z][\w&'-]*)"
     ),
 )
 
