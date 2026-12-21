@@ -316,7 +316,7 @@ def built(title, markdown="---\ntype: Concept\ntitle: A\n---\n\nA claim.\n", lin
         "O'Brien's notes.txt",
         "M\u00fcller & S\u00f6hne \u2013 Bericht.pdf",
         "\u5e74\u6b21\u5831\u544a\u66f8.pdf",
-        "100% #1 (draft) {v2} <old>.txt",
+        "100% #1 (draft) {v2} old>.txt",
         "https:files.example",
         "a_b*c_d`e`.md",
     ],
@@ -342,6 +342,30 @@ def test_a_source_title_loses_its_brackets_in_the_footnote(title, text):
     meta, body = built(title)
     assert body == f"A claim.[^src-1]\n\n[^src-1]: [{text}](/references/src-1/v1.md)\n"
     assert [href for _, _, href in okf.inline_links(body)] == ["/references/src-1/v1.md"]
+    assert meta["sources"][0]["title"] == title
+
+
+@pytest.mark.parametrize(
+    "title,text",
+    [
+        # An autolink needs a "<": escaped, it is text.
+        ("<https:files.example>.txt", r"\<https:files.example>.txt"),
+        ("<mailto:a@b.example>.txt", r"\<mailto:a@b.example>.txt"),
+        ("Annual <a@b.example> report.txt", r"Annual \<a@b.example> report.txt"),
+        # A backslash in the title is escaped too, so that it cannot cancel that escape ...
+        (r"\<https:files.example>", r"\\\<https:files.example>"),
+        # ... or escape the bracket that closes the link.
+        ("www.files.example notes \\", "www.files.example notes \\\\"),
+        # The title reads as it was: "<" and "\" are not taken out.
+        ("Latency < 100 ms.txt", r"Latency \< 100 ms.txt"),
+        ("Rust <-> Python bindings.md", r"Rust \<-> Python bindings.md"),
+        ("100% #1 (draft) {v2} <old>.txt", r"100% #1 (draft) {v2} \<old>.txt"),
+        (r"C:\reports\q3.txt", r"C:\\reports\\q3.txt"),
+    ],
+)
+def test_a_source_title_cannot_start_a_link_inside_the_footnote(title, text):
+    meta, body = built(title)
+    assert body == f"A claim.[^src-1]\n\n[^src-1]: [{text}](/references/src-1/v1.md)\n"
     assert meta["sources"][0]["title"] == title
 
 
