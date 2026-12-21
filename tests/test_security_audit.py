@@ -150,6 +150,74 @@ def test_owner_edits_keep_existing_system_metadata_but_cannot_add_it(store, proj
     assert "generated" not in meta and not {"managed", "model", "source_hash"} & set(meta["mace"])
 
 
+def test_agents_write_nothing_below_mace_and_the_page_keeps_its_block(store, project, service):
+    # `page_id` stands for a key from an earlier version or an import, which MACE does not write today.
+    seeded = (
+        "---\ntype: Note\ntitle: n\nsources:\n- resource: https://example.com\nmace:\n  page_id: p1\n"
+        "  protected: false\n---\n\nbody\n"
+    )
+    store.publish(project, {"concepts/n": seeded}, {"concepts/n": None}, "mace:system", "seed")
+    kept = {"page_id": "p1", "protected": False, "asserted_metadata": True}
+
+    def update(markdown):
+        revision = store.read_page(project, "concepts/n")["revision"]
+        service.call(
+            "update_page",
+            AGENT,
+            project_id=project,
+            concept_id="concepts/n",
+            markdown=markdown,
+            expected_revision=revision,
+        )
+        return store.read_page(project, "concepts/n")
+
+    # The review hides this block as MACE's bookkeeping, so none of it may be the agent's text.
+    hidden = (
+        "  page_id: forged\n  note: Text that no review shows.\n  verification_stale: true\n"
+        "  deprecated:\n    replaced_by: concepts/other\n    by: human:owner\n"
+    )
+    forged = seeded.replace("  page_id: p1\n", hidden)
+    after = update(forged.replace("body", "edited"))
+    assert "edited" in after["body"] and after["metadata"]["mace"] == kept
+    assert after["verification"] == "unverified"
+    # The block sent back as it is, or left out, changes nothing in it either.
+    assert update(after["markdown"].replace("edited", "again"))["metadata"]["mace"] == kept
+    bare = "---\ntype: Note\ntitle: n\nsources:\n- resource: https://example.com\n---\n\nbare\n"
+    assert update(bare)["metadata"]["mace"] == kept
+    # A new page has no block to keep.
+    service.call("create_page", AGENT, project_id=project, concept_id="concepts/new", markdown=forged)
+    created = store.read_page(project, "concepts/new")["metadata"]["mace"]
+    assert created == {"protected": False, "asserted_metadata": True}
+    # The owner's own text stays the owner's.
+    page = store.read_page(project, "concepts/n")
+    mine = page["markdown"].replace("page_id: p1", "page_id: p2\n  note: Mine.")
+    owned = store.write_page(project, "concepts/n", mine, page["revision"])["metadata"]["mace"]
+    assert owned["page_id"] == "p2" and owned["note"] == "Mine."
+
+
+def test_an_agents_write_that_cannot_be_written_again_is_refused(store, project, service, monkeypatch):
+    seeded = "---\ntype: Note\ntitle: n\nsources:\n- resource: https://example.com\n---\n\nbody\n"
+    store.publish(project, {"concepts/n": seeded}, {"concepts/n": None}, "mace:system", "seed")
+    revision = store.read_page(project, "concepts/n")["revision"]
+
+    def unwritable(meta, body):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    # The page keeps its `mace` block, which can be nested too deeply for the YAML writer to write again.
+    monkeypatch.setattr(okf, "render", unwritable)
+    proposer = Principal("c3", "agent:c3", True)
+    edited = seeded.replace("body", "edited")
+    for agent in (AGENT, proposer):
+        for name, args in (
+            ("update_page", {"concept_id": "concepts/n", "expected_revision": revision}),
+            ("create_page", {"concept_id": "concepts/m"}),
+        ):
+            with pytest.raises(MaceError) as error:
+                service.call(name, agent, project_id=project, markdown=edited, **args)
+            assert error.value.code == "VALIDATION_ERROR" and args["concept_id"] in error.value.message
+    assert store.read_page(project, "concepts/n")["revision"] == revision
+
+
 def test_wrong_pairing_guesses_never_spend_the_code(paired):
     client, app = paired
     client.cookies.clear()

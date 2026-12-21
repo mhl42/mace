@@ -142,3 +142,74 @@ def test_agents_propose_it_and_the_owner_decides(setup):  # noqa: F811
     assert (
         refused(service, agent, "propose_page_deprecate", **args, reason="again").code == "VALIDATION_ERROR"
     )
+
+
+def test_an_agents_page_text_neither_sets_the_mark_nor_lifts_it(setup):  # noqa: F811
+    client, service, project = setup
+    _, direct = connect(client, "Direct", capabilities=["pages"], direct_publish=True)
+    _, proposer = connect(client, "Proposer", capabilities=["pages"])
+    args = {"project_id": project, "concept_id": "concepts/process"}
+    # The agent wrote both pages, so the owner has not protected them: it publishes to them directly.
+    old = service.call("create_page", direct, **args, markdown=page("Process", "The zebra process."))
+    service.call(
+        "create_page",
+        direct,
+        project_id=project,
+        concept_id="concepts/process-v2",
+        markdown=page("Process v2", "New process."),
+    )
+    marked = page("Process", "The zebra process.").replace(
+        "---\n\n",
+        "status: deprecated\nmace:\n  deprecated:\n    replaced_by: concepts/process-v2\n"
+        "    by: human:owner\n---\n\n",
+        1,
+    )
+    front_matter = [{"op": "set_front_matter", "front_matter": {"status": "deprecated"}}]
+    for agent in (direct, proposer):
+        for name, arguments in (
+            ("update_page", {**args, "markdown": marked, "expected_revision": old["revision"]}),
+            ("patch_page", {**args, "operations": front_matter, "expected_revision": old["revision"]}),
+            ("create_page", {"project_id": project, "concept_id": "concepts/born-old", "markdown": marked}),
+        ):
+            error = refused(service, agent, name, **arguments)
+            assert error.code == "VALIDATION_ERROR" and "propose_page_deprecate" in error.message, name
+    current = service.call("read_page", OWNER, **args)
+    assert current["status"] == "stable" and current["revision"] == old["revision"]
+    assert "concepts/born-old" not in pages(service, project)
+    found = service.call("search", OWNER, project_id=project, query="zebra")
+    assert [i["concept_id"] for i in found["items"]] == ["concepts/process"]
+
+    # The owner marks the page. Whatever the agent's text then says, the mark stays as the owner made it.
+    response = mark(
+        client,
+        project,
+        "concepts/process",
+        old["revision"],
+        deprecated=True,
+        reason="Replaced.",
+        replaced_by="concepts/process-v2",
+    )
+    assert response.status_code == 200, response.text
+    owners = response.json()
+    for text in (
+        owners["markdown"].replace("zebra", "okapi"),
+        owners["markdown"].replace("zebra", "quagga").replace("reason: Replaced.", "reason: Forged."),
+        owners["markdown"].replace("zebra", "tapir").replace("status: deprecated", "status: stable"),
+        page("Process", "The bongo process."),
+    ):
+        revision = service.call("read_page", OWNER, **args)["revision"]
+        published = service.call("update_page", direct, **args, markdown=text, expected_revision=revision)
+        assert published["state"] == "published" and "zebra" not in published["body"]
+        assert published["status"] == "deprecated" and published["replaced_by"] == "concepts/process-v2"
+        assert published["metadata"]["mace"]["deprecated"] == owners["metadata"]["mace"]["deprecated"]
+    # Marked current again by the owner, the page takes any other status from the agent as before.
+    back = mark(client, project, "concepts/process", published["revision"], deprecated=False)
+    assert back.status_code == 200, back.text
+    draft = service.call(
+        "patch_page",
+        direct,
+        **args,
+        expected_revision=back.json()["revision"],
+        operations=[{"op": "set_front_matter", "front_matter": {"status": "draft"}}],
+    )
+    assert draft["state"] == "published" and draft["status"] == "draft"

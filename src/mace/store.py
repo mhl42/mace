@@ -1349,7 +1349,7 @@ class Store:
             meta, body = self.page_text(project_id, concept_id, markdown, actor, create)
             self.publish(
                 project_id,
-                {concept_id: okf.render(meta, body)},
+                {concept_id: self.page_markdown(concept_id, meta, body, actor)},
                 {concept_id: None if create else expected_revision},
                 actor,
                 message or f"{'Create' if create else 'Edit'} {concept_id}",
@@ -1370,6 +1370,24 @@ class Store:
                 current = okf.parse(current_path.read_text(), rel, stored=True)[0]
         # A writer cannot claim a page is a source capture or that MACE generated it.
         keep_system_metadata(meta, current)
+        if actor != "human:owner":
+            # Nor does an agent's text write anything else below `mace`, which the review hides as
+            # MACE's bookkeeping: the page keeps the block it has, or has none.
+            kept = (current or {}).get("mace")
+            if kept:
+                meta["mace"] = dict(kept)
+            else:
+                meta.pop("mace", None)
+            # An agent proposes the out-of-date mark with propose_page_deprecate, and the owner
+            # alone lifts it. Page text sets no mark, and a marked page keeps the one it has.
+            if (current or {}).get("status") == "deprecated":
+                meta["status"] = "deprecated"
+            elif meta.get("status") == "deprecated":
+                raise MaceError(
+                    "VALIDATION_ERROR",
+                    "Page text cannot mark a page out of date. Use propose_page_deprecate: the owner "
+                    "reviews it.",
+                )
         # Every write, by anyone, ends a verification: only the owner's explicit act renews it,
         # and no writer can carry a MACE-issued verification in its text.
         okf.expire_verification(meta, current)
@@ -1384,6 +1402,20 @@ class Store:
             # A token may assert imported metadata, but cannot impersonate an authenticated verifier.
             meta["mace"]["asserted_metadata"] = True
         return meta, body
+
+    @staticmethod
+    def page_markdown(concept_id, meta, body, actor="human:owner"):
+        """The page that page_text gave, as Markdown. An agent's page keeps the page's `mace` block, which
+        can be nested too deeply for the YAML writer: that write is refused, not an unexpected failure."""
+        try:
+            return okf.render(meta, body)
+        except RecursionError:
+            if actor == "human:owner":
+                raise
+            raise MaceError(
+                "VALIDATION_ERROR",
+                f"The frontmatter of {concept_id} is nested too deeply to write. Edit the page first.",
+            ) from None
 
     def source_exists(self, project_id, source_id):
         """Whether the project stores a capture of this source (a source or a page snapshot)."""

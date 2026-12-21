@@ -722,7 +722,8 @@ class Jobs:
                 meta, body = self.store.page_text(
                     project_id, concept_id, markdown, principal.label, action == "create"
                 )
-                text = okf.normalize_page(okf.render(meta, body), rel)
+                written = self.store.page_markdown(concept_id, meta, body, principal.label)
+                text = okf.normalize_page(written, rel)
                 okf.parse(text, rel)
                 pages.append({"concept_id": concept_id, "markdown": text})
                 bases.setdefault(concept_id, None)

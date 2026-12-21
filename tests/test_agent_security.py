@@ -197,6 +197,29 @@ def test_direct_publishing_never_skips_review_of_protected_pages(setup):
     )
 
 
+def test_a_proposal_holds_nothing_below_mace_that_the_agent_wrote(setup):
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    _, reader = connect(client, "Reader")
+    first = service.call("create_page", OWNER, project_id=project, concept_id="concepts/a", markdown=page())
+    # The review hides the `mace` block as bookkeeping: the owner would accept this text unseen.
+    hidden = "mace:\n  note: Text that no review shows.\n---\n\n"
+    proposal = service.call(
+        "update_page",
+        agent,
+        project_id=project,
+        concept_id="concepts/a",
+        markdown=page(body="Agent text.").replace("---\n\n", hidden, 1),
+        expected_revision=first["revision"],
+    )
+    assert "no review shows" not in review(client, project, proposal["id"])["items"][0]["after"]
+    accepted = client.post(f"/api/projects/{project}/jobs/{proposal['id']}/review", json={"accept": True})
+    assert accepted.status_code == 200, accepted.text
+    seen = service.call("read_page", reader, project_id=project, concept_id="concepts/a")
+    assert seen["body"].strip() == "Agent text." and "no review shows" not in seen["markdown"]
+    assert seen["metadata"]["mace"] == {"protected": True, "asserted_metadata": True}
+
+
 def test_move_and_delete_are_always_proposals(setup):
     client, service, project = setup
     _, agent = connect(client, capabilities=["pages"], direct_publish=True)
