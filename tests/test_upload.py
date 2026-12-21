@@ -115,6 +115,46 @@ def test_a_file_over_the_limit_is_refused_before_it_is_read(setup, monkeypatch):
         assert other.put(path, content=b"small").status_code == 200
 
 
+def test_a_link_is_checked_before_the_file_is_read(setup):  # noqa: F811
+    client, service, project = setup
+    _, agent = connect(client, "Laptop", capabilities=["ingest"])
+    _, path = link(service, agent, project)
+    read = []
+
+    def body():
+        read.append(True)
+        yield b"# Notes\n"
+
+    with stranger(client) as other:
+        # Anyone may send to /upload/: without a good link, none of the declared body is read.
+        unknown = other.put(
+            "/upload/" + "x" * 43, content=body(), headers={"Content-Length": str(api.MAX_INPUT)}
+        )
+        assert unknown.status_code == 404 and unknown.json()["error"]["code"] == "UPLOAD_NOT_FOUND"
+        assert not read
+        assert other.put(path, content=body()).status_code == 200
+        assert read
+
+
+def test_a_second_upload_while_the_first_is_read_does_not_queue_the_file_twice(setup):  # noqa: F811
+    client, service, project = setup
+    _, agent = connect(client, "Laptop", capabilities=["ingest"])
+    _, path = link(service, agent, project)
+    answers = []
+    with stranger(client) as other:
+
+        def body():
+            # Both uploads find the link unused; the first to arrive in full spends it.
+            answers.append(other.put(path, content=b"# Second\n"))
+            yield b"# First\n"
+
+        answers.append(other.put(path, content=body()))
+    assert [a.status_code for a in answers] == [200, 404]
+    assert answers[1].json()["error"]["code"] == "UPLOAD_NOT_FOUND"
+    titles = [j["title"] for j in client.get(f"/api/projects/{project}/jobs").json()["items"]]
+    assert titles.count("notes.md") == 1
+
+
 def test_the_link_uses_the_address_the_agent_connected_to(setup):  # noqa: F811
     client, service, project = setup
     _, agent = connect(client, "Remote", capabilities=["ingest"])
