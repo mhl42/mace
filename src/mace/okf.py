@@ -446,6 +446,7 @@ LIST_ITEM = re.compile(r"^\s*([-*+]|\d{1,9}[.)])(\s+|$)")
 # for the whole row tries every way to divide a run of spaces between its optional parts, which
 # takes quadratic time on a line such as "|-" followed by spaces and a letter.
 SEPARATOR_CELL = re.compile(r":?-+:?")
+SEPARATOR_CHARACTERS = re.compile(r"[\s|:-]*")  # All that a separator row is made of; it holds a dash too.
 REFERENCE_ID = re.compile(r"references/([^/\s)\]]+)/")
 # Autolinks and wikilinks. Inline links and images are found with inline_links, in one pass. Each
 # class excludes the character that opens the next match, so no pattern scans to the end of a line
@@ -460,6 +461,8 @@ def table_separator(line):
 
     A pipe may open the row and a pipe may close it, and spaces may surround each cell. One pass.
     """
+    if "-" not in line or not SEPARATOR_CHARACTERS.fullmatch(line):
+        return False  # Most rows of a table hold other characters: they are answered without a split.
     cells = [cell.strip() for cell in line.split("|")]
     if len(cells) > 1 and not cells[0]:
         del cells[0]  # The row opens with a pipe.
@@ -480,6 +483,7 @@ def content_blocks(body):
     fence = None
     comment = in_footnote = False
     previous_blank, last_kind = True, None
+    below = (0, False)  # The line under the last row and whether it is a separator row: tested once.
 
     def close():
         nonlocal current
@@ -555,10 +559,11 @@ def content_blocks(body):
         if stripped.startswith("|"):
             close()
             following = lines[number].rstrip("\r") if number < len(lines) else ""
-            if not table_separator(stripped) and not (
-                table_separator(following.strip()) and following.strip().startswith(("|", ":", "-"))
-            ):
-                blocks.append(["row", number, number, [stripped]])
+            separator = below[1] if below[0] == number else table_separator(stripped)
+            if not separator:
+                below = (number + 1, table_separator(following.strip()))
+                if not (below[1] and following.strip().startswith(("|", ":", "-"))):
+                    blocks.append(["row", number, number, [stripped]])
             previous_blank, last_kind = False, "row"
             continue
         if LIST_ITEM.match(line):
