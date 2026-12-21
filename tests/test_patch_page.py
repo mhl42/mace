@@ -607,6 +607,28 @@ def test_a_page_near_the_limit_is_patched_and_only_the_final_text_has_to_fit():
         )
 
 
+def test_front_matter_that_no_page_holds_is_refused_before_it_is_written(monkeypatch):
+    written = []
+    monkeypatch.setattr(patch.yaml, "safe_dump", lambda *args, **kwargs: written.append(args) or "x: y")
+    # yaml quotes a text that ends in a space, a tab or a line break, and writes all of it.
+    for filler in ("x", " ", "\t", "\n"):
+        description = "x" + filler * (2 * okf.MAX_PAGE_BYTES)
+        refused = error({"op": "set_front_matter", "front_matter": {"description": description}})
+        assert (refused.code, refused.message) == ("LIMIT_EXCEEDED", "A page may contain at most 2 MiB.")
+        assert refused.details == {"operation": 0} and not written, repr(filler)
+    # Values that fit are written as before.
+    apply({"op": "set_front_matter", "front_matter": {"description": "x" * 1000, "tags": ["a", "b"]}})
+    assert len(written) == 1
+
+
+def test_front_matter_is_measured_without_the_white_space_that_its_end_loses():
+    # The new description is written last, and the white space at its end goes when it ends in a
+    # no-break space, spaces before it included.
+    for tail in (chr(0xA0) * (2 * okf.MAX_PAGE_BYTES), " " * (2 * okf.MAX_PAGE_BYTES) + chr(0x3000)):
+        patched = apply({"op": "set_front_matter", "front_matter": {"description": "Short." + tail}})
+        assert "\ndescription: Short.\n---\n" in patched and len(patched) < len(PAGE) + 100
+
+
 def test_replace_keeps_its_count_and_takes_an_empty_text():
     assert "Install" not in apply({"op": "replace", "old_text": "Install", "text": "", "count": 2})
     assert error({"op": "replace", "old_text": "Install", "text": "", "count": 3}).details == {

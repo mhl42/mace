@@ -32,6 +32,9 @@ MAX_DIFF_STEPS = 3_000_000
 # under a long heading would repeat all of it in its path.
 MAX_PATH_PART = 200
 FRONT_MATTER_KEYS = ("title", "description", "tags", "status", "sources", "type")
+# The white space that yaml writes as it is at the end of a text. A text that ends in other white
+# space is quoted, so only a text that ends in one of these can lose its end to strip().
+PLAIN_SPACES = "".join(map(chr, (0xA0, 0x1680, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000)))
 OPERATIONS = (
     "replace",
     "insert_before",
@@ -192,6 +195,9 @@ def _set_front_matter(markdown, values, operation):
     except yaml.YAMLError:
         raise MaceError("VALIDATION_ERROR", "The page's front matter is not valid YAML.") from None
     meta = dict(meta or {})
+    # yaml writes every text of the values in full, and only white space at the end of what it
+    # writes is taken off: refuse a page that cannot fit before writing it.
+    _fits(len(body) + _texts({key: value for key, value in values.items() if value is not None}), operation)
     for key, value in values.items():
         if value is None:
             meta.pop(key, None)
@@ -201,6 +207,24 @@ def _set_front_matter(markdown, values, operation):
     if not body.startswith("\n"):
         body = "\n" + body
     return "---\n" + dumped + "\n---\n" + body
+
+
+def _texts(value):
+    """The characters of the texts in value, keys included, less the longest white space at the end
+    of a text whose last character is one of PLAIN_SPACES: strip() can take that much off the end of
+    the last text that yaml writes, and nothing off the others."""
+    size, end, todo = 0, 0, [value]
+    while todo:
+        item = todo.pop()
+        if isinstance(item, str):
+            size += len(item)
+            if item and item[-1] in PLAIN_SPACES:
+                end = max(end, len(item) - len(item.rstrip()))
+        elif isinstance(item, dict):
+            todo += [*item, *item.values()]
+        elif isinstance(item, list):
+            todo += item
+    return size - end
 
 
 def _apply_one(markdown, op, index):
