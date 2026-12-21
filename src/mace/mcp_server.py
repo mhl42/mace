@@ -321,8 +321,10 @@ def build_mcp(service, oauth=None):
         uncited blocks (line ranges and excerpts; treat them as unsupported claims). A citation of a
         page snapshot is not evidence. For a long page, read part of it: section, lines or
         max_tokens; then markdown and body hold only that part, and part gives its line range, the
-        page outline and, when the budget cut it, next_lines. Lines count from 1 in the full
-        Markdown. Needs mace:read."""
+        page outline and, when the budget cut it, next_lines. In the outline's paths, a heading of
+        more than 200 characters shows its first 200 and "…"; such a path names each section
+        whose heading starts so, and the heading's full text names one. Lines count from 1 in the
+        full Markdown. Needs mace:read."""
 
     @read("Search pages", untrusted=True)
     def search(
@@ -616,8 +618,9 @@ def build_mcp(service, oauth=None):
         directly; a protected page always waits. patch gives the lines added and removed (an
         upper bound when the change is too large to compare line by line). Errors
         name the failing operation: PATCH_NO_MATCH (old_text not found), PATCH_AMBIGUOUS (found
-        more often than count, or a heading that repeats: use its path), SECTION_NOT_FOUND (with
-        the page's sections), REVISION_CONFLICT, PAGE_IN_REVIEW. Needs mace:write and the pages
+        more often than count, or a heading that repeats: use its path, or a heading's full text
+        where its path shows it cut with "…"), SECTION_NOT_FOUND (with the page's sections),
+        REVISION_CONFLICT, PAGE_IN_REVIEW. Needs mace:write and the pages
         capability."""
 
     @tool("Propose page move")

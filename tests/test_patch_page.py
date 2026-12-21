@@ -410,16 +410,41 @@ def test_a_page_of_headings_cannot_stall_the_service():
     assert completes(code, 20, str(256 * 1024))
 
 
+CUT = chr(0x2026)  # the mark that ends a heading cut in a shown path
+
+
 def test_a_heading_path_shows_at_most_200_characters_of_each_heading():
     long = "A" * 300
     page = f"# {long}\n\n## b\n\n## b\n\n## c\n"
     outline = patch.part(page, outline_only=True)["outline"]
-    assert [h["path"] for h in outline] == [long[:200]] + [long[:200] + " > " + t for t in "bbc"]
+    shown = long[:200] + CUT
+    assert [h["path"] for h in outline] == [shown] + [shown + " > " + t for t in "bbc"]
     assert outline[0]["text"] == long
     # A section is still named by its whole path, and an error shows the paths as the outline does.
     assert patch.find_section(page, long + " > c")["start_line"] == 7
     ambiguous = error({"op": "append", "section": "b", "text": "x"}, markdown=page)
-    assert ambiguous.details["sections"] == [long[:200] + " > b"] * 2
+    assert ambiguous.details["sections"] == [shown + " > b"] * 2
+
+
+def test_a_cut_path_names_the_sections_it_can_mean_and_no_other():
+    first = ("Release notes for the migration of the accounting system " * 4)[:200]
+    page = (
+        f"# {first}\n\n## Status\n\nOld system.\n\n# {first} (phase two)\n\n## Status\n\nNew system.\n\n"
+        f"# {'Q' * 300}\n\n## Owner\n\nAnn.\n"
+    )
+    outline = patch.part(page, outline_only=True)["outline"]
+    paths = [h["path"] for h in outline]
+    assert paths[1] == first + " > Status" and paths[3] == first + CUT + " > Status"
+    assert paths[5] == "Q" * 200 + CUT + " > Owner"
+    # The heading of exactly 200 characters is not cut, and its path names its own Status.
+    assert patch.find_section(page, paths[1])["start_line"] == outline[1]["start_line"]
+    # The cut path of the other Status starts like both headings: it names both, so it names neither.
+    ambiguous = error({"op": "append", "section": paths[3], "text": "x"}, markdown=page)
+    assert ambiguous.code == "PATCH_AMBIGUOUS" and ambiguous.details["sections"] == [paths[1], paths[3]]
+    assert patch.find_section(page, first + " (phase two) > Status")["start_line"] == outline[3]["start_line"]
+    assert patch.find_section(page, paths[5])["start_line"] == outline[5]["start_line"]
+    # A heading that ends in the mark itself is named by its text, as before.
+    assert patch.find_section("# Intro" + CUT + "\n\nText.\n", "Intro" + CUT)["start_line"] == 1
 
 
 def test_a_section_under_a_long_heading_cannot_stall_the_service():

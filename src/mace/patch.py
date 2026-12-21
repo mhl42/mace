@@ -28,9 +28,10 @@ MAX_LINES_LENGTH = 64
 # lines here and there visits about the lines of the page once for each changed line: 50 lines of
 # a page of 50,000 lines, 2.5 million. Three million take less than a second.
 MAX_DIFF_STEPS = 3_000_000
-# The characters of each heading that a heading path shows in an outline or an error. Each heading
-# under a long heading would repeat all of it in its path.
+# The characters of each heading that a heading path shows in an outline or an error, and the mark
+# that ends a heading cut there. Each heading under a long heading would repeat all of it in its path.
 MAX_PATH_PART = 200
+CUT = "…"
 FRONT_MATTER_KEYS = ("title", "description", "tags", "status", "sources", "type")
 # The white space that yaml writes as it is at the end of a text. A text that ends in other white
 # space is quoted, so only a text that ends in one of these can lose its end to strip().
@@ -112,21 +113,31 @@ def outline(markdown):
 
 def find_section(markdown, section, operation=None):
     """The one heading that section names, by its text or the end of its heading path."""
-    wanted = [_key(part) for part in section.split(">") if part.strip()]
-    if not wanted:
+    parts = [part.strip() for part in section.split(">") if part.strip()]
+    if not parts:
         raise MaceError("VALIDATION_ERROR", "Name a section by its heading text.", **_at(operation))
     headings = outline(markdown)
     # Paths compare as numbers, one for each heading key, and each heading is read once. A path holds
     # the text of every heading above, so reading it again for each heading would take time that
-    # grows with the length of a long heading times the number of headings under it.
+    # grows with the length of a long heading times the number of headings under it. A part that a
+    # shown path cut names each heading that starts with what it shows.
     numbers = {}
-    wanted = [numbers.setdefault(key, len(numbers)) for key in wanted]
+    cut = [len(part) == MAX_PATH_PART + len(CUT) and part.endswith(CUT) for part in parts]
+    wanted = [
+        _key(part[: -len(CUT)]) if is_cut else numbers.setdefault(_key(part), len(numbers))
+        for part, is_cut in zip(parts, cut, strict=True)
+    ]
     found, stack = [], []
     for heading in headings:
         while stack and stack[-1][0] >= heading["level"]:
             stack.pop()
-        stack.append((heading["level"], numbers.setdefault(_key(heading["text"]), len(numbers))))
-        if [number for _, number in stack[-len(wanted) :]] == wanted:
+        key = _key(heading["text"])
+        stack.append((heading["level"], numbers.setdefault(key, len(numbers)), key))
+        end = stack[-len(wanted) :]
+        if len(end) == len(wanted) and all(
+            have.startswith(part) if is_cut else number == part
+            for part, is_cut, (_, number, have) in zip(wanted, cut, end, strict=True)
+        ):
             found.append(heading)
     if not found:
         raise MaceError(
@@ -148,8 +159,10 @@ def find_section(markdown, section, operation=None):
 
 
 def _shown(heading):
-    """The heading path as text, with at most MAX_PATH_PART characters of each heading."""
-    return " > ".join(part[:MAX_PATH_PART] for part in heading["path"])
+    """The heading path as text: a heading longer than MAX_PATH_PART characters is cut there, with CUT."""
+    return " > ".join(
+        part if len(part) <= MAX_PATH_PART else part[:MAX_PATH_PART] + CUT for part in heading["path"]
+    )
 
 
 def _at(operation):
