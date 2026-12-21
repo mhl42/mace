@@ -13,9 +13,14 @@ from itertools import accumulate
 import yaml
 
 from .errors import MaceError
+from .okf import MAX_PAGE_BYTES
 from .util import token_count
 
 MAX_OPERATIONS = 50
+# The most characters an operation may add or leave: twice the bytes a page holds. The write
+# checks the page limit itself, in bytes, on the final text. Between operations a text may pass
+# that limit and come back under it; it may not grow without bound.
+MAX_TEXT = 2 * MAX_PAGE_BYTES
 # A lines value is a range such as 40-80. The longest that read_page itself hands out, as
 # next_lines of a page of 2 MiB, has 15 characters.
 MAX_LINES_LENGTH = 64
@@ -128,10 +133,18 @@ def _at(operation):
     return {} if operation is None else {"operation": operation}
 
 
+def _fits(size, operation):
+    """Refuse an operation before it builds or splits a text of more than MAX_TEXT characters."""
+    if size > MAX_TEXT:
+        raise MaceError("LIMIT_EXCEEDED", "A page may contain at most 2 MiB.", **_at(operation))
+
+
 def _block(text, operation):
     if not isinstance(text, str) or not text.strip():
         raise MaceError("VALIDATION_ERROR", "This operation needs text.", **_at(operation))
-    return text.strip("\n").split("\n")
+    text = text.strip("\n")
+    _fits(len(text), operation)
+    return text.split("\n")
 
 
 def _insert(lines, at, block):
@@ -199,6 +212,7 @@ def _apply_one(markdown, op, index):
                 operation=index,
                 occurrences=found,
             )
+        _fits(len(markdown) + found * (len(new) - len(old)), index)
         return front + body.replace(old, new)
     lines = markdown.split("\n")
     section = op.get("section")
@@ -213,7 +227,7 @@ def _apply_one(markdown, op, index):
                 "VALIDATION_ERROR", "replace_section needs text (empty to clear).", operation=index
             )
         start, end = target["start_line"], target["end_line"]  # start is the heading line, kept
-        inner = [""] + text.strip("\n").split("\n") + [""] if text.strip() else [""]
+        inner = [""] + _block(text, index) + [""] if text.strip() else [""]
         lines = lines[:start] + inner + lines[end:]
     elif kind == "insert_before":
         lines = _insert(lines, target["start_line"] - 1, block)
@@ -248,6 +262,7 @@ def apply(markdown, operations):
     result = markdown
     for index, op in enumerate(operations):
         result = _apply_one(result, dict(op), index)
+        _fits(len(result), index)
     if result == markdown:
         raise MaceError("VALIDATION_ERROR", "The patch changes nothing.")
     return result

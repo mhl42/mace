@@ -8,7 +8,7 @@ import pytest
 from test_agent_security import connect, pages, review, setup  # noqa: F401  (the fixture)
 from test_links import completes
 
-from mace import patch
+from mace import okf, patch
 from mace.auth import OWNER
 from mace.errors import MaceError
 
@@ -49,8 +49,8 @@ Old notes on installing.
 """
 
 
-def apply(*operations):
-    return patch.apply(PAGE, list(operations))
+def apply(*operations, markdown=PAGE):
+    return patch.apply(markdown, list(operations))
 
 
 def error(*operations, markdown=PAGE):
@@ -503,3 +503,94 @@ def test_a_patch_that_is_refused_is_not_counted(setup, monkeypatch):  # noqa: F8
     # A patch that is written is counted, once.
     owned = service.call("patch_page", OWNER, **args, operations=[{"op": "append", "text": "Owner note."}])
     assert owned["markdown"].endswith("Owner note.\n") and len(counted) == 1
+
+
+def test_a_replace_that_no_page_holds_is_refused_before_its_text_is_built():
+    # 2 MiB of marks, each to become 64 MiB: 128 TiB, more than a process can address.
+    marks, text = "X" * 2**21, "y" * 2**26
+    refused = error(
+        {"op": "replace", "old_text": "X", "text": text, "count": len(marks)},
+        {"op": "replace", "old_text": "Nowhere", "text": "z"},
+        markdown=marks,
+    )
+    assert (refused.code, refused.message) == ("LIMIT_EXCEEDED", "A page may contain at most 2 MiB.")
+    # It is the first operation that is refused: the second one, which finds no text, is not reached.
+    assert refused.details == {"operation": 0}
+    with pytest.raises(MaceError) as written:
+        okf.parse(PAGE + "x" * okf.MAX_PAGE_BYTES, "concepts/setup.md")
+    assert (written.value.code, written.value.message) == (refused.code, refused.message)
+
+
+def test_an_operation_may_not_add_or_leave_more_than_twice_a_page():
+    limit = 2 * okf.MAX_PAGE_BYTES
+    most = "x" * limit
+    for operations, failing in (
+        ([{"op": "append", "text": most}], 0),
+        ([{"op": "replace", "old_text": "Intro.", "text": most}], 0),
+        ([{"op": "replace", "old_text": "Install", "text": "x" * (limit // 2), "count": 2}], 0),
+        ([{"op": "append", "text": "y"}, {"op": "replace_section", "section": "Usage", "text": most}], 1),
+        ([{"op": "append", "text": "y"}, {"op": "append", "text": "z"}, {"op": "prepend", "text": most}], 2),
+        ([{"op": "insert_after", "section": "Usage", "text": most + "x"}], 0),
+    ):
+        refused = error(*operations)
+        assert (refused.code, refused.message) == ("LIMIT_EXCEEDED", "A page may contain at most 2 MiB.")
+        assert refused.details == {"operation": failing}, operations[failing]["op"]
+    # Newlines around a block are not part of it, and a text of exactly the bound is taken.
+    padded = apply({"op": "append", "text": "\n" * limit + "The end." + "\n" * limit})
+    assert padded.endswith("Old notes on installing.\n\nThe end.\n")
+    last = PAGE[-9:]
+    assert len(apply({"op": "replace", "old_text": last, "text": "x" * (limit - len(PAGE) + 9)})) == limit
+
+
+def test_a_page_near_the_limit_is_patched_and_only_the_final_text_has_to_fit():
+    room = okf.MAX_PAGE_BYTES - len(PAGE.encode())
+    for filler in ("x" * room, chr(0xE9) * (room // 2), chr(0x1F600) * (room // 4)):
+        full = PAGE + filler
+        assert okf.MAX_PAGE_BYTES - 4 < len(full.encode()) <= okf.MAX_PAGE_BYTES
+        same = apply({"op": "replace", "old_text": "Intro.", "text": "Start."}, markdown=full)
+        assert len(same.encode()) == len(full.encode()) and okf.parse(same, "concepts/setup.md")
+        shorter = apply({"op": "replace", "old_text": "Use it.", "text": ""}, markdown=full)
+        assert shorter == full.replace("Use it.", "") and okf.parse(shorter, "concepts/setup.md")
+        # Past the limit after the first operation, under it after the second.
+        both = apply(
+            {"op": "replace_section", "section": "Usage", "text": "Use it.\n\n" + "y" * 500_000},
+            {"op": "replace", "old_text": "y" * 500_000, "text": ""},
+            markdown=full,
+        )
+        assert "| a | b |" not in both and okf.parse(both, "concepts/setup.md")
+        # A few bytes more than a page holds: patch_page builds the text and the write refuses it.
+        longer = apply({"op": "replace", "old_text": "Intro.", "text": "Intro.!!!!!"}, markdown=full)
+        with pytest.raises(MaceError) as refused:
+            okf.parse(longer, "concepts/setup.md")
+        assert (refused.value.code, refused.value.message) == (
+            "LIMIT_EXCEEDED",
+            "A page may contain at most 2 MiB.",
+        )
+
+
+def test_replace_keeps_its_count_and_takes_an_empty_text():
+    assert "Install" not in apply({"op": "replace", "old_text": "Install", "text": "", "count": 2})
+    assert error({"op": "replace", "old_text": "Install", "text": "", "count": 3}).details == {
+        "operation": 0,
+        "occurrences": 2,
+    }
+    # A passage that is not in the page is not found, whatever the size of either text.
+    large = "y" * (2 * okf.MAX_PAGE_BYTES + 1)
+    assert error({"op": "replace", "old_text": "Nowhere", "text": large}).code == "PATCH_NO_MATCH"
+    assert error({"op": "replace", "old_text": large, "text": ""}).code == "PATCH_NO_MATCH"
+
+
+def test_a_patch_past_the_page_limit_is_refused_as_update_page_refuses_it(setup):  # noqa: F811
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    first = service.call("create_page", OWNER, project_id=project, concept_id="concepts/setup", markdown=PAGE)
+    args = {"project_id": project, "concept_id": "concepts/setup", "expected_revision": first["revision"]}
+    refusals = []
+    for text in ("y" * okf.MAX_PAGE_BYTES, chr(0x1F600) * (okf.MAX_PAGE_BYTES // 3), "y" * 2**24):
+        with pytest.raises(MaceError) as patched:
+            service.call("patch_page", agent, **args, operations=[{"op": "append", "text": text}])
+        with pytest.raises(MaceError) as updated:
+            service.call("update_page", agent, **args, markdown=PAGE + text)
+        assert (patched.value.code, patched.value.message) == (updated.value.code, updated.value.message)
+        refusals.append((patched.value.code, patched.value.status, patched.value.details))
+    assert refusals == [("LIMIT_EXCEEDED", 400, {})] * 2 + [("LIMIT_EXCEEDED", 400, {"operation": 0})]
