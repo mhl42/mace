@@ -598,6 +598,36 @@ async def test_a_long_topic_or_section_is_logged_as_the_tool_reads_it(setup):
     assert newest() == (" " * 295 + "Alpha", {})
 
 
+def test_a_call_that_fails_unexpectedly_is_recorded_and_fails_as_before(setup, monkeypatch):
+    client, service, project = setup
+    created, agent = connect(client)
+    store = client.app.state.store
+    failure = OSError("[Errno 5] Input/output error: '/data/projects/x'")
+
+    def broken(*args, **kwargs):
+        raise failure
+
+    # The test breaks the store itself, so that it depends on no input that happens to crash a tool.
+    monkeypatch.setattr(store, "tags", broken)
+    with pytest.raises(OSError) as error:
+        service.call("list_tags", agent, project_id=project)
+    assert error.value is failure
+    reply = mcp_call(client, created["token"], "list_tags", {"project_id": project}).json()["result"]
+    assert reply["isError"] and reply["structuredContent"]["error"]["code"] == "INTERNAL_ERROR"
+    rows = audit.listing(store, agent.id)["items"]
+    assert [(r["action"], r["outcome"], r["project_id"]) for r in rows] == [
+        ("list_tags", "INTERNAL_ERROR", project),
+        ("list_tags", "INTERNAL_ERROR", project),
+        ("connection.create", "ok", None),
+    ]
+    # The row names the call and the outcome, never the cause.
+    assert "Errno" not in json.dumps(rows)
+    # The owner's calls are not recorded, and a failing one is not either.
+    with pytest.raises(OSError):
+        service.call("list_tags", OWNER, project_id=project)
+    assert len(audit.listing(store)["items"]) == 3
+
+
 def test_tokens_expire_and_old_tokens_never_do(client, tmp_path):
     created, _ = connect(client, expires_days=30)
     assert created["expires_at"]

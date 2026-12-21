@@ -156,6 +156,10 @@ class Service:
         except MaceError as exc:
             self._record(principal, name, project_id, target, exc.code, detail)
             raise
+        except Exception:
+            # An unexpected failure is a call too. The adapter answers INTERNAL_ERROR and logs the cause.
+            self._record(principal, name, project_id, target, "INTERNAL_ERROR", detail)
+            raise
         if isinstance(result, dict) and result.get("kind") == "agent_edit":
             # The call became a proposal: the log names it.
             detail = {**detail, "job_id": result["id"], "state": result["state"]}
