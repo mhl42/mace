@@ -9,7 +9,7 @@ import pytest
 from test_oauth import begin, exchange, register
 from test_oauth import call as mcp_call
 
-from mace import audit
+from mace import audit, okf
 from mace.auth import OWNER
 from mace.errors import MaceError
 from mace.service import RateLimiter
@@ -218,6 +218,80 @@ def test_a_proposal_holds_nothing_below_mace_that_the_agent_wrote(setup):
     seen = service.call("read_page", reader, project_id=project, concept_id="concepts/a")
     assert seen["body"].strip() == "Agent text." and "no review shows" not in seen["markdown"]
     assert seen["metadata"]["mace"] == {"protected": True, "asserted_metadata": True}
+
+
+def test_a_waiting_proposal_of_an_earlier_version_publishes_nothing_below_mace_that_the_agent_wrote(setup):
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    first = service.call("create_page", OWNER, project_id=project, concept_id="concepts/a", markdown=page())
+    proposal = service.call(
+        "update_page",
+        agent,
+        project_id=project,
+        concept_id="concepts/a",
+        markdown=page(body="Agent text."),
+        expected_revision=first["revision"],
+    )
+    # An earlier version kept the agent's own keys below `mace`, and could store a `generated` of its own.
+    jobs = client.app.state.jobs
+    stored = jobs.get(project, proposal["id"], True)
+    item = stored["proposal"]["pages"][0]
+    forged = "generated:\n  by: mace/9.9\nmace:\n  note: Text that no review shows.\n  deprecated:\n"
+    forged += "    replaced_by: concepts/b\n    by: human:owner\n"
+    item["markdown"] = item["markdown"].replace("mace:\n", forged, 1)
+    # Nor did it mark its proposals as made under these rules.
+    stored.pop("mace_from_page", None)
+    jobs._save(stored)
+    after = review(client, project, proposal["id"])["items"][0]["after"]
+    assert "Agent text." in after and "no review shows" not in after and "mace/9.9" not in after
+    accepted = client.post(f"/api/projects/{project}/jobs/{proposal['id']}/review", json={"accept": True})
+    assert accepted.status_code == 200, accepted.text
+    seen = service.call("read_page", OWNER, project_id=project, concept_id="concepts/a")
+    assert seen["body"].strip() == "Agent text." and "generated" not in seen["metadata"]
+    assert seen["metadata"]["mace"] == {"protected": True, "asserted_metadata": True}
+
+
+def test_a_waiting_proposal_of_an_earlier_version_can_always_be_read_or_rejected(setup, monkeypatch):
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    jobs = client.app.state.jobs
+    ids = []
+    for cid in ("concepts/a", "concepts/b"):
+        first = service.call("create_page", OWNER, project_id=project, concept_id=cid, markdown=page())
+        args = {"project_id": project, "concept_id": cid, "expected_revision": first["revision"]}
+        ids.append(service.call("update_page", agent, **args, markdown=page(body="Agent text."))["id"])
+    assert "mace_from_page" not in service.call("get_job", agent, project_id=project, job_id=ids[0])
+
+    def unwritable(meta, body):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    # A page whose frontmatter the YAML writer cannot write again, such as one nested very deeply. A
+    # proposal made now is read as it is stored, without writing anything again.
+    monkeypatch.setattr(okf, "render", unwritable)
+    assert "Agent text." in review(client, project, ids[0])["items"][0]["after"]
+    # A proposal of an earlier version, with a key of the agent's below `mace`, is taken from the page
+    # again to be read or accepted: that is refused with an error that names the page. Rejecting it
+    # needs nothing of the page.
+    for job_id in ids:
+        stored = jobs.get(project, job_id, True)
+        stored.pop("mace_from_page", None)
+        item = stored["proposal"]["pages"][0]
+        note = "mace:\n  note: Text that no review shows.\n"
+        item["markdown"] = item["markdown"].replace("mace:\n", note, 1)
+        jobs._save(stored)
+    url = f"/api/projects/{project}/jobs/{ids[0]}/review"
+    shown = client.get(url)
+    assert shown.status_code == 400 and "concepts/a" in shown.json()["error"]["message"]
+    accepted = client.post(url, json={"accept": True})
+    assert accepted.status_code == 400 and "concepts/a" in accepted.json()["error"]["message"]
+    rejected = client.post(url, json={"accept": False})
+    assert rejected.status_code == 200, rejected.text
+    decided = client.post(
+        f"/api/projects/{project}/jobs/{ids[1]}/review/pages",
+        json={"decisions": [{"concept_id": "concepts/b", "decision": "reject"}]},
+    )
+    assert decided.status_code == 200, decided.text
+    assert [jobs.get(project, job_id)["state"] for job_id in ids] == [rejected.json()["state"]] * 2
 
 
 def test_move_and_delete_are_always_proposals(setup):
