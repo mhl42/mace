@@ -29,7 +29,9 @@ OPERATIONS = (
     "set_front_matter",
 )
 FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
-HEADING = re.compile(r"^\s{0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+# Group 2 is all the text after the opening #s. outline takes a closing run of #s off it: a
+# pattern that does so tries each start in a long run of spaces again.
+HEADING = re.compile(r"^\s{0,3}(#{1,6})[ \t]+(.*)$")
 FRONT = re.compile(r"\A---[ \t]*\r?\n.*?^---[ \t]*(?:\r?\n|\Z)", re.S | re.M)
 
 
@@ -71,9 +73,13 @@ def outline(markdown):
         match = None if fenced[index] else HEADING.match(lines[index])
         if not match:
             continue
-        level, text = len(match.group(1)), match.group(2).strip()
+        level, text = len(match.group(1)), match.group(2).rstrip(" \t")
+        # A closing run of #s is not part of the text when a space or a tab comes before it.
+        closed = text.rstrip("#")
+        text = (closed if closed.endswith((" ", "\t")) else text).strip()
         while stack and stack[-1]["level"] >= level:
-            stack.pop()
+            # A section ends on the line before the next heading of its level or a higher one.
+            stack.pop()["end_line"] = index
         heading = {
             "level": level,
             "text": text,
@@ -83,13 +89,8 @@ def outline(markdown):
         headings.append(heading)
         stack.append(heading)
     last = len(lines) - (1 if lines and lines[-1] == "" else 0)
-    for i, heading in enumerate(headings):
-        end = last
-        for later in headings[i + 1 :]:
-            if later["level"] <= heading["level"]:
-                end = later["start_line"] - 1
-                break
-        heading["end_line"] = max(end, heading["start_line"])
+    for heading in stack:
+        heading["end_line"] = max(last, heading["start_line"])
     return headings
 
 

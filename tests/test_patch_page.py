@@ -1,5 +1,8 @@
 """Partial page edits (patch_page) and partial reads (read_page with section, lines, max_tokens)."""
 
+import random
+import re
+
 import pytest
 from test_agent_security import connect, pages, review, setup  # noqa: F401  (the fixture)
 from test_links import completes
@@ -305,3 +308,103 @@ else:
     raise SystemExit("accepted")
 """
     assert completes(code, 20, str(512 * 1024))
+
+
+# The pattern that patch.outline read headings with before. It is correct, and on a heading with
+# a long run of spaces it tries each start in the run again. It stays here as the reference.
+REFERENCE_HEADING = re.compile(r"^\s{0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+HEADINGS = [
+    "# Title",
+    "## Title ##",
+    "## Title ## ",
+    "## Title \t###\t ",
+    "## Title##",
+    "# C#",
+    "# a # b #",
+    "# a ## b",
+    "# a #\t#",
+    "# a \\#",
+    "# #",
+    "# ##",
+    "# # #",
+    "#",
+    "# ",
+    "#\t",
+    "#  \t ",
+    "#a",
+    "###### six",
+    "####### seven",
+    "   # indented by three",
+    "    # indented by four",
+    "\t# after a tab",
+    "# Title\r",
+    "# Title #\r",
+    "# \xa0 Title \xa0 # \xa0",
+]
+
+
+def headings(markdown):
+    return [(h["level"], h["text"], h["start_line"], h["end_line"]) for h in patch.outline(markdown)]
+
+
+def reference_headings(markdown):
+    """patch.outline as it was written with the reference pattern, for text without code fences."""
+    lines, found = markdown.split("\n"), []
+    for index, line in enumerate(lines):
+        match = REFERENCE_HEADING.match(line)
+        if match:
+            found.append([len(match.group(1)), match.group(2).strip(), index + 1])
+    last = len(lines) - (1 if lines and lines[-1] == "" else 0)
+    for i, heading in enumerate(found):
+        end = last
+        for later in found[i + 1 :]:
+            if later[0] <= heading[0]:
+                end = later[2] - 1
+                break
+        heading.append(max(end, heading[2]))
+    return [tuple(heading) for heading in found]
+
+
+@pytest.mark.parametrize("line", HEADINGS)
+def test_headings_match_the_reference_pattern(line):
+    markdown = "Before.\n\n" + line + "\n\nText.\n"
+    assert headings(markdown) == reference_headings(markdown)
+
+
+def test_headings_keep_their_text_and_their_sections():
+    assert [h[1] for h in headings("## Title ##\n#  \n# C# #\n####### seven\n# Title #\r\n")] == [
+        "Title",
+        "",
+        "C#",
+        "Title #",
+    ]
+    assert headings("# a\n## b\ntext\n### c\n## d\n# e\n\n```\n# f\n```\n") == [
+        (1, "a", 1, 5),
+        (2, "b", 2, 4),
+        (3, "c", 4, 4),
+        (2, "d", 5, 5),
+        (1, "e", 6, 10),
+    ]
+
+
+def test_headings_match_the_reference_pattern_on_random_text():
+    generator = random.Random(20261221)
+    alphabet = ["#", "##", "######", "#######", " ", "  ", "    ", "\t", "a", "b #", "\\", "\r", "\xa0"]
+    alphabet += ["\x0b", "\n", "\n", "\n# ", "\n## ", "\n### a", "\n#### ", "\n##### b ", "\n###### "]
+    for _ in range(20000):
+        markdown = "".join(generator.choice(alphabet) for _ in range(generator.randrange(0, 40)))
+        assert headings(markdown) == reference_headings(markdown), repr(markdown)
+
+
+def test_a_heading_with_a_long_run_of_spaces_cannot_stall_the_service():
+    """read_page reads the outline of a stored page for any connection, patch_page for each operation."""
+    code = (
+        "import sys; from mace import patch; "
+        "patch.part('# x' + ' ' * int(sys.argv[1]) + 'y\\n\\nText.\\n', outline_only=True)"
+    )
+    assert completes(code, 20, str(512 * 1024))
+
+
+def test_a_page_of_headings_cannot_stall_the_service():
+    code = "import sys; from mace import patch; patch.part('# a\\n' * int(sys.argv[1]), outline_only=True)"
+    assert completes(code, 20, str(256 * 1024))
