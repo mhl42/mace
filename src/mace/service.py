@@ -53,6 +53,7 @@ class RateLimiter:
         per_minute = per_minute or AGENT_CALLS_PER_MINUTE
         self.per_minute, self.rate, self.burst = per_minute, per_minute / 60, burst or AGENT_CALL_BURST
         self.buckets = {}
+        self.logged = {}
         self.lock = threading.Lock()
 
     def take(self, key, weight=1):
@@ -72,6 +73,16 @@ class RateLimiter:
                     retry_after=wait,
                 )
             self.buckets[key] = (tokens - weight, moment)
+
+    def log_refusal(self, key):
+        """Whether a refused call gets a row in the audit log: the first of a connection, then one a
+        minute. A connection that keeps calling beyond its limit cannot fill the log."""
+        with self.lock:
+            moment = time.monotonic()
+            if key in self.logged and moment - self.logged[key] < 60:
+                return False
+            self.logged[key] = moment
+            return True
 
 
 def weight(name, args):
@@ -154,7 +165,8 @@ class Service:
             self.limiter.take(principal.id, weight(name, args))
             result = self._call(name, principal, dict(args))
         except MaceError as exc:
-            self._record(principal, name, project_id, target, exc.code, detail)
+            if exc.code != "RATE_LIMITED" or self.limiter.log_refusal(principal.id):
+                self._record(principal, name, project_id, target, exc.code, detail)
             raise
         except Exception:
             # An unexpected failure is a call too. The adapter answers INTERNAL_ERROR and logs the cause.

@@ -1,7 +1,8 @@
 """Append-only record of what agent connections did, and of what the owner decided about them.
 
 One row per MCP tool call (reads included, kept compact), vault requests, decisions and collections,
-connection changes, and agent proposals and their outcome. Rows hold identifiers and outcomes only:
+connection changes, and agent proposals and their outcome. Of the calls that the rate limit refuses,
+Service.call records one a minute per connection. Rows hold identifiers and outcomes only:
 never page text, source text, queries, or vault field values. Vault rows name fields, never their values.
 Rows are never updated; rows older than RETENTION_DAYS are removed at startup and once a day.
 """

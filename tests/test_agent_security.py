@@ -728,6 +728,34 @@ def test_agent_calls_are_rate_limited_with_heavier_calls_costing_more(setup):
         service.call("list_projects", OWNER)
 
 
+def test_calls_refused_by_the_rate_limit_add_one_row_a_minute(setup):
+    client, service, project = setup
+    _, agent = connect(client)
+    _, other = connect(client, "Other")
+    store = client.app.state.store
+    service.limiter = RateLimiter(per_minute=1, burst=5)
+
+    def outcomes(principal):
+        return [r["outcome"] for r in audit.listing(store, principal.id)["items"]]
+
+    for principal in (agent, other):
+        for _ in range(5):
+            service.call("list_projects", principal)
+    # Fifty calls beyond the limit: each is answered as before, and the first one is recorded.
+    errors = [refused(service, agent, "get_project", project_id=project) for _ in range(50)]
+    assert {(e.code, e.status) for e in errors} == {("RATE_LIMITED", 429)}
+    assert outcomes(agent) == ["RATE_LIMITED"] + ["ok"] * 6
+    # Every connection has a row of its own.
+    for _ in range(2):
+        refused(service, other, "list_projects")
+    assert outcomes(other) == ["RATE_LIMITED"] + ["ok"] * 6
+    # A minute later the next refused call of the connection is recorded again.
+    service.limiter.logged[agent.id] -= 60
+    for _ in range(3):
+        refused(service, agent, "list_projects")
+    assert outcomes(agent) == ["RATE_LIMITED"] * 2 + ["ok"] * 6
+
+
 def test_content_results_are_labelled_untrusted(setup):
     client, service, project = setup
     _, agent = connect(client)
