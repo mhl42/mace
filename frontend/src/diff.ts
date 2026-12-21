@@ -122,8 +122,9 @@ export function withContext(
 }
 
 // MACE's own bookkeeping in the frontmatter (the `mace:` and `generated:` blocks) says nothing about
-// the knowledge, so the review hides it. Returns the 1-based line numbers to hide.
-const SYSTEM_KEYS = /^(mace|generated):/;
+// the knowledge, so the review hides it. Returns the 1-based line numbers to hide. The key is
+// exactly `mace` or `generated`: a key that only starts like one, such as `mace:x`, is shown.
+const SYSTEM_KEYS = /^(mace|generated):( |$)/;
 export function systemLines(markdown: string): Set<number> {
   const hidden = new Set<number>();
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
