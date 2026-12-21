@@ -133,7 +133,9 @@ export function systemLines(markdown: string): Set<number> {
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i];
     if (line === "---") break;
-    if (/^\S/.test(line)) inside = SYSTEM_KEYS.test(line);
+    // YAML indents with spaces only. Any other first character starts a new top-level line, also
+    // one that JavaScript counts as white space, such as a no-break space at the start of a key.
+    if (/^[^ ]/.test(line)) inside = SYSTEM_KEYS.test(line);
     if (inside) hidden.add(i + 1);
   }
   return hidden;
