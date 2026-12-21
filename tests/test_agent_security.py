@@ -474,6 +474,67 @@ def test_every_tool_call_is_recorded_compactly_and_old_rows_expire(setup):
     assert audit.prune(store) == 1
 
 
+def test_a_row_keeps_an_id_whole_and_only_the_start_of_a_longer_argument(setup):
+    client, service, project = setup
+    created, agent = connect(client, capabilities=["vault"])
+    store = client.app.state.store
+
+    def newest():
+        return audit.listing(store, agent.id, limit=1)["items"][0]
+
+    # The longest page ID holds 240 characters. It is kept whole, and so is an argument of up to 300.
+    longest = "concepts/" + "a" * 231
+    for written in (longest, "/" + longest + ".md", "b" * 300):
+        refused(service, agent, "read_page", project_id=project, concept_id=written)
+        assert newest()["target"] == written
+    # One character more is no ID: the row keeps the start and says how long the value was.
+    refused(service, agent, "read_page", project_id=project, concept_id="c" * 301)
+    assert newest()["target"] == "c" * 300 + "\u2026 (301 characters)"
+    long = "x" * 100_000
+    cut = "x" * 300 + "\u2026 (100,000 characters)"
+    for key in audit.TARGET_ARGS:
+        assert audit.tool_detail({key: long})[0] == cut
+    for key in audit.DETAIL_ARGS:
+        assert audit.tool_detail({key: long})[1] == {key: cut}
+    # A number that a tool takes as a setting is kept; a larger one is named by its size.
+    assert audit.tool_detail({"max_tokens": 200_000, "section": 2**200})[1] == {
+        "max_tokens": 200_000,
+        "section": "(a number of 201 bits)",
+    }
+    # Refused calls are recorded too: every argument a row holds is cut, the project ID included.
+    names = [f"{i:02d}" + long for i in range(30)]
+    refused(service, agent, "read_page", project_id=project, concept_id=long, section=long)
+    refused(service, agent, "get_project", project_id=long)
+    refused(service, agent, "get_graph", project_id=project, around=long)
+    refused(service, agent, "request_vault_access", purpose="ID", fields=names, vault_name=long)
+    refused(
+        service,
+        agent,
+        "request_vault_import",
+        purpose="ID",
+        filename="id.pdf",
+        data_base64="QQ==",
+        fields=dict.fromkeys(reversed(names), "value"),
+    )
+    # The newest row of each tool.
+    rows = {r["action"]: r for r in reversed(audit.listing(store, agent.id)["items"])}
+    assert (rows["read_page"]["target"], rows["read_page"]["detail"]) == (cut, {"section": cut})
+    assert rows["get_project"]["project_id"] == cut
+    assert rows["get_graph"]["detail"] == {"around": cut}
+    kept = [f"{i:02d}" + "x" * 298 + "\u2026 (100,002 characters)" for i in range(20)]
+    assert rows["request_vault_access"]["detail"] == {"vault_name": cut, "fields": kept}
+    assert rows["request_vault_import"]["detail"] == {"fields": kept}
+    # Over MCP, and when the rate limit refuses the call.
+    reply = mcp_call(client, created["token"], "get_topic", {"topic": long}).json()["result"]
+    assert reply["isError"] and (newest()["action"], newest()["target"]) == ("get_topic", cut)
+    service.limiter = RateLimiter(per_minute=1, burst=5)
+    codes = [refused(service, agent, "get_job", project_id=long, job_id=long).code for _ in range(6)]
+    assert codes == ["PROJECT_NOT_FOUND"] * 5 + ["RATE_LIMITED"]
+    assert (newest()["outcome"], newest()["project_id"], newest()["target"]) == ("RATE_LIMITED", cut, cut)
+    listed = client.get("/api/audit", params={"client_id": agent.id, "limit": 200}).json()["items"]
+    assert len(listed) == 17 and max(len(json.dumps(r)) for r in listed) < 10_000
+
+
 def test_tokens_expire_and_old_tokens_never_do(client, tmp_path):
     created, _ = connect(client, expires_days=30)
     assert created["expires_at"]

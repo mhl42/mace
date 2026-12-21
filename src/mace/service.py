@@ -170,7 +170,7 @@ class Service:
             client_id=principal.id,
             actor=principal.label,
             label=principal.name or None,
-            project_id=project_id if isinstance(project_id, str) else None,
+            project_id=audit.clip(project_id) if isinstance(project_id, str) else None,
             target=target,
             outcome=outcome,
             detail=detail,

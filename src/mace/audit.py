@@ -26,6 +26,21 @@ CREATE TRIGGER IF NOT EXISTS audit_append_only BEFORE UPDATE ON audit
 # documents, field values) stays out of the log.
 TARGET_ARGS = ("concept_id", "new_concept_id", "source_id", "job_id", "request_id", "topic")
 DETAIL_ARGS = ("mode", "vault_name", "around", "max_tokens", "version", "section", "status")
+# A row keeps an argument whole up to this length. The longest IDs that name anything are a page ID
+# of 240 characters (util.page_path) and a source ID, the name of a folder of at most 255 bytes
+# (util.NAME_BYTES). Project, job and request IDs, topics, vault names and field names are shorter.
+MAX_TEXT = 300
+
+
+def clip(value):
+    """A tool argument as a row keeps it. Text over MAX_TEXT characters is cut and says how long it
+    was, so the log never shows the start of a long value as if it were an ID. A number beyond 64
+    bits is no setting of any tool: the row says how large it was."""
+    if isinstance(value, str) and len(value) > MAX_TEXT:
+        return f"{value[:MAX_TEXT]}\u2026 ({len(value):,} characters)"
+    if isinstance(value, int) and value.bit_length() > 63:
+        return f"(a number of {value.bit_length():,} bits)"
+    return value
 
 
 def record(
@@ -60,14 +75,14 @@ def record(
 
 def tool_detail(arguments):
     """(target, detail) of a tool call: identifiers and small settings, never content."""
-    target = next((str(arguments[k]) for k in TARGET_ARGS if arguments.get(k)), None)
-    detail = {k: arguments[k] for k in DETAIL_ARGS if arguments.get(k) is not None}
+    target = next((clip(str(arguments[k])) for k in TARGET_ARGS if arguments.get(k)), None)
+    detail = {k: clip(arguments[k]) for k in DETAIL_ARGS if arguments.get(k) is not None}
     fields = arguments.get("fields")
     if isinstance(fields, dict):
         # An import carries values the agent extracted: keep the names only.
-        detail["fields"] = sorted(str(k) for k in fields)[:20]
+        detail["fields"] = [clip(k) for k in sorted(str(k) for k in fields)[:20]]
     elif isinstance(fields, list):
-        detail["fields"] = [str(f) for f in fields][:20]
+        detail["fields"] = [clip(str(f)) for f in fields[:20]]
     if isinstance(arguments.get("projects"), (list, str)):
         detail["projects"] = arguments["projects"] if arguments["projects"] == "all" else "some"
     return target, detail
