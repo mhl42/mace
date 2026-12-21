@@ -8,6 +8,7 @@ matter included, as read_page's uncited ranges are. Headings inside code fences 
 
 import difflib
 import re
+from itertools import accumulate
 
 import yaml
 
@@ -18,6 +19,9 @@ MAX_OPERATIONS = 50
 # A lines value is a range such as 40-80. The longest that read_page itself hands out, as
 # next_lines of a page of 2 MiB, has 15 characters.
 MAX_LINES_LENGTH = 64
+# The most lines difflib may visit to count what a patch added and removed. A patch that changes
+# ten lines of a page of 50,000 lines visits about 500,000; a million take less than half a second.
+MAX_DIFF_STEPS = 1_000_000
 FRONT_MATTER_KEYS = ("title", "description", "tags", "status", "sources", "type")
 OPERATIONS = (
     "replace",
@@ -246,16 +250,58 @@ def apply(markdown, operations):
         result = _apply_one(result, dict(op), index)
     if result == markdown:
         raise MaceError("VALIDATION_ERROR", "The patch changes nothing.")
-    return result, changes(markdown, result)
+    return result
+
+
+class _TooLong(Exception):
+    """Comparing two texts line by line would visit more than MAX_DIFF_STEPS lines."""
+
+
+class _Matcher(difflib.SequenceMatcher):
+    """difflib's matcher of two lists of lines, which stops when its work passes MAX_DIFF_STEPS.
+
+    It looks for the longest run of lines that a and b share, then looks on each side of that
+    run in the same way. One search visits each line of its part of a and, for each, every place
+    in b that holds the same line. On texts that share many lines and no long run, the searches
+    add up to the square of the length and more, and they hold the interpreter lock.
+    """
+
+    def __init__(self, a, b):
+        super().__init__(None, a, b)
+        self.left = MAX_DIFF_STEPS
+        # visits[i]: what a search of a[:i] visits: each of its lines, and each place in b that holds it.
+        self.visits = list(accumulate((1 + len(self.b2j.get(line, ())) for line in a), initial=0))
+
+    def find_longest_match(self, alo=0, ahi=None, blo=0, bhi=None):
+        ahi = len(self.a) if ahi is None else ahi
+        self.left -= self.visits[ahi] - self.visits[alo]
+        if self.left < 0:
+            raise _TooLong
+        return super().find_longest_match(alo, ahi, blo, bhi)
 
 
 def changes(before, after):
+    """The lines a patch added and removed, as a line by line comparison of the page shows them.
+
+    When that comparison would take too long, every line from the first changed one to the last
+    counts as removed and as added: an upper bound.
+    """
+    a, b = before.split("\n"), after.split("\n")
+    try:
+        opcodes = _Matcher(a, b).get_opcodes()
+    except _TooLong:
+        most = min(len(a), len(b))
+        start = next((i for i in range(most) if a[i] != b[i]), most)
+        end = next((i for i in range(most - start) if a[-1 - i] != b[-1 - i]), most - start)
+        return {"lines_added": len(b) - start - end, "lines_removed": len(a) - start - end}
     added = removed = 0
-    for line in difflib.unified_diff(before.split("\n"), after.split("\n"), lineterm="", n=0):
-        if line.startswith("+") and not line.startswith("+++"):
-            added += 1
-        elif line.startswith("-") and not line.startswith("---"):
-            removed += 1
+    for tag, i1, i2, j1, j2 in opcodes:
+        if tag != "equal":
+            # Counted as from the unified diff that was read here before. There, a removed line
+            # that begins with -- and an added line that begins with ++ looked like the header
+            # of the diff and did not count.
+            removed += sum(not line.startswith("--") for line in a[i1:i2])
+            added += sum(not line.startswith("++") for line in b[j1:j2])
     return {"lines_added": added, "lines_removed": removed}
 
 

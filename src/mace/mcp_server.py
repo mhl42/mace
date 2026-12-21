@@ -613,7 +613,8 @@ def build_mcp(service, oauth=None):
         block, replace a section, or set front matter fields, applied in order. All operations
         apply or none do. It then goes exactly as update_page: a proposal in the owner's Reviews
         (job_id, state needs_review; poll get_job) unless the owner lets this connection publish
-        directly; a protected page always waits. patch gives the lines added and removed. Errors
+        directly; a protected page always waits. patch gives the lines added and removed (an
+        upper bound when the change is too large to compare line by line). Errors
         name the failing operation: PATCH_NO_MATCH (old_text not found), PATCH_AMBIGUOUS (found
         more often than count, or a heading that repeats: use its path), SECTION_NOT_FOUND (with
         the page's sections), REVISION_CONFLICT, PAGE_IN_REVIEW. Needs mace:write and the pages

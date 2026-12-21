@@ -1,5 +1,6 @@
 """Partial page edits (patch_page) and partial reads (read_page with section, lines, max_tokens)."""
 
+import difflib
 import random
 import re
 
@@ -49,8 +50,7 @@ Old notes on installing.
 
 
 def apply(*operations):
-    markdown, _ = patch.apply(PAGE, list(operations))
-    return markdown
+    return patch.apply(PAGE, list(operations))
 
 
 def error(*operations, markdown=PAGE):
@@ -408,3 +408,98 @@ def test_a_heading_with_a_long_run_of_spaces_cannot_stall_the_service():
 def test_a_page_of_headings_cannot_stall_the_service():
     code = "import sys; from mace import patch; patch.part('# a\\n' * int(sys.argv[1]), outline_only=True)"
     assert completes(code, 20, str(256 * 1024))
+
+
+def reference_changes(before, after):
+    """patch.changes as it counted before: the lines of a unified diff of the whole page."""
+    added = removed = 0
+    for line in difflib.unified_diff(before.split("\n"), after.split("\n"), lineterm="", n=0):
+        if line.startswith("+") and not line.startswith("+++"):
+            added += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            removed += 1
+    return {"lines_added": added, "lines_removed": removed}
+
+
+def test_the_lines_of_a_patch_are_counted_as_a_unified_diff_counts_them():
+    for operations in (
+        [{"op": "replace", "old_text": "Use it.", "text": "Use it every day."}],
+        [{"op": "append", "text": "The end."}],
+        [{"op": "replace_section", "section": "Usage", "text": "Use it.\n\nDaily."}],
+        [{"op": "replace_section", "section": "Notes", "text": ""}, {"op": "prepend", "text": "> Draft."}],
+        [{"op": "set_front_matter", "front_matter": {"tags": ["ops", "setup"]}}],
+        [{"op": "insert_before", "section": "Usage", "text": "---\n\n-- a\n++ b\n- c\n+ d"}],
+        [{"op": "replace", "old_text": "| a | b |\n|---|---|", "text": "--- | ---\n++"}],
+    ):
+        patched = apply(*operations)
+        assert patch.changes(PAGE, patched) == reference_changes(PAGE, patched), operations
+    assert patch.changes(PAGE, apply({"op": "append", "text": "The end."})) == {
+        "lines_added": 2,
+        "lines_removed": 0,
+    }
+    generator = random.Random(20261221)
+    lines = ["", "", "", "a", "b", "c", "d", "# T", "| k |", "```"]
+    lines += ["- e", "-- f", "--- g", "+ h", "++ i", "+++ j"]
+    for size in [30] * 4000 + [400] * 100:
+        before = [generator.choice(lines) for _ in range(generator.randrange(size))]
+        after = list(before)
+        for _ in range(generator.randrange(1, 6)):
+            at = generator.randrange(len(after) + 1)
+            after[at : at + generator.randrange(4)] = generator.choices(lines, k=generator.randrange(4))
+        before, after = "\n".join(before), "\n".join(after)
+        assert patch.changes(before, after) == reference_changes(before, after), (before, after)
+
+
+def test_a_patch_too_large_to_compare_counts_every_line_from_its_first_to_its_last():
+    count = 4000
+    before = ["Start."] + [str(i) for i in range(count)] + ["End.", ""]
+    after = ["Start."] + [str(i ^ 1) for i in range(count)] + ["End.", ""]
+    counts = patch.changes("\n".join(before), "\n".join(after))
+    # Each pair of lines changed places. A comparison finds half of them again, after 8 million steps.
+    assert counts == {"lines_added": count, "lines_removed": count}
+    assert patch.changes("\n".join(before), "\n".join(before[:1] + before[-2:])) == {
+        "lines_added": 0,
+        "lines_removed": count,
+    }
+
+
+@pytest.mark.parametrize("kind", ["swapped", "repeated"])
+def test_counting_the_lines_of_a_patch_cannot_stall_the_service(kind):
+    """An agent that may only propose page changes sends the patch, and the count is not a proposal."""
+    code = """
+import sys
+from mace import patch
+
+count = int(sys.argv[2])
+before = [str(i) for i in range(count)]
+after = [str(i ^ 1) for i in range(count)]  # each pair of lines changes places
+if sys.argv[1] == "repeated":  # 150 lines repeat, afterwards in the opposite order
+    before, after = [str(i % 150) for i in range(count)], [str((-i - 1) % 150) for i in range(count)]
+counts = patch.changes("\\n".join(before), "\\n".join(after))
+assert counts == {"lines_added": count, "lines_removed": count}, counts
+"""
+    assert completes(code, 20, kind, str(40_000))
+
+
+def test_a_patch_that_is_refused_is_not_counted(setup, monkeypatch):  # noqa: F811
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    first = service.call("create_page", OWNER, project_id=project, concept_id="concepts/setup", markdown=PAGE)
+    args = {"project_id": project, "concept_id": "concepts/setup", "expected_revision": first["revision"]}
+    waiting = service.call("patch_page", agent, **args, operations=[{"op": "append", "text": "Agent note."}])
+    assert waiting["state"] == "needs_review" and waiting["patch"] == {"lines_added": 2, "lines_removed": 0}
+    counted = []
+    monkeypatch.setattr(patch, "changes", lambda before, after: counted.append(after) or {})
+    for operations, code in (
+        ([{"op": "prepend", "text": "Again."}], "PAGE_IN_REVIEW"),
+        ([{"op": "set_front_matter", "front_matter": {"sources": [{"id": "made-up"}]}}], "VALIDATION_ERROR"),
+        ([{"op": "append", "text": "x" * (2 * 1024 * 1024)}], "LIMIT_EXCEEDED"),
+        ([{"op": "replace", "old_text": "Nowhere", "text": "x"}], "PATCH_NO_MATCH"),
+    ):
+        with pytest.raises(MaceError) as refused:
+            service.call("patch_page", agent, **args, operations=operations)
+        assert refused.value.code == code
+    assert not counted
+    # A patch that is written is counted, once.
+    owned = service.call("patch_page", OWNER, **args, operations=[{"op": "append", "text": "Owner note."}])
+    assert owned["markdown"].endswith("Owner note.\n") and len(counted) == 1
