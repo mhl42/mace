@@ -410,6 +410,36 @@ def test_a_page_of_headings_cannot_stall_the_service():
     assert completes(code, 20, str(256 * 1024))
 
 
+def test_a_heading_path_shows_at_most_200_characters_of_each_heading():
+    long = "A" * 300
+    page = f"# {long}\n\n## b\n\n## b\n\n## c\n"
+    outline = patch.part(page, outline_only=True)["outline"]
+    assert [h["path"] for h in outline] == [long[:200]] + [long[:200] + " > " + t for t in "bbc"]
+    assert outline[0]["text"] == long
+    # A section is still named by its whole path, and an error shows the paths as the outline does.
+    assert patch.find_section(page, long + " > c")["start_line"] == 7
+    ambiguous = error({"op": "append", "section": "b", "text": "x"}, markdown=page)
+    assert ambiguous.details["sections"] == [long[:200] + " > b"] * 2
+
+
+def test_a_section_under_a_long_heading_cannot_stall_the_service():
+    """Any connection names a section by its path, and under a long heading each path repeats it."""
+    code = """
+import sys
+from mace import patch
+from mace.errors import MaceError
+
+size = int(sys.argv[1])
+try:
+    patch.part("# " + "A" * size + "\\n" + "## b\\n" * (size // 5), section="x > b")
+except MaceError as refused:
+    assert refused.code == "SECTION_NOT_FOUND"
+else:
+    raise SystemExit("found")
+"""
+    assert completes(code, 20, str(512 * 1024))
+
+
 def reference_changes(before, after):
     """patch.changes as it counted before: the lines of a unified diff of the whole page."""
     added = removed = 0

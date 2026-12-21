@@ -28,6 +28,9 @@ MAX_LINES_LENGTH = 64
 # lines here and there visits about the lines of the page once for each changed line: 50 lines of
 # a page of 50,000 lines, 2.5 million. Three million take less than a second.
 MAX_DIFF_STEPS = 3_000_000
+# The characters of each heading that a heading path shows in an outline or an error. Each heading
+# under a long heading would repeat all of it in its path.
+MAX_PATH_PART = 200
 FRONT_MATTER_KEYS = ("title", "description", "tags", "status", "sources", "type")
 OPERATIONS = (
     "replace",
@@ -110,13 +113,24 @@ def find_section(markdown, section, operation=None):
     if not wanted:
         raise MaceError("VALIDATION_ERROR", "Name a section by its heading text.", **_at(operation))
     headings = outline(markdown)
-    found = [h for h in headings if [_key(p) for p in h["path"][-len(wanted) :]] == wanted]
+    # Paths compare as numbers, one for each heading key, and each heading is read once. A path holds
+    # the text of every heading above, so reading it again for each heading would take time that
+    # grows with the length of a long heading times the number of headings under it.
+    numbers = {}
+    wanted = [numbers.setdefault(key, len(numbers)) for key in wanted]
+    found, stack = [], []
+    for heading in headings:
+        while stack and stack[-1][0] >= heading["level"]:
+            stack.pop()
+        stack.append((heading["level"], numbers.setdefault(_key(heading["text"]), len(numbers))))
+        if [number for _, number in stack[-len(wanted) :]] == wanted:
+            found.append(heading)
     if not found:
         raise MaceError(
             "SECTION_NOT_FOUND",
             f"No section is headed {section!r}.",
             404,
-            sections=[" > ".join(h["path"]) for h in headings[:100]],
+            sections=[_shown(h) for h in headings[:100]],
             **_at(operation),
         )
     if len(found) > 1:
@@ -124,10 +138,15 @@ def find_section(markdown, section, operation=None):
             "PATCH_AMBIGUOUS",
             f"{len(found)} sections are headed {section!r}: name it by its heading path.",
             409,
-            sections=[" > ".join(h["path"]) for h in found],
+            sections=[_shown(h) for h in found],
             **_at(operation),
         )
     return found[0]
+
+
+def _shown(heading):
+    """The heading path as text, with at most MAX_PATH_PART characters of each heading."""
+    return " > ".join(part[:MAX_PATH_PART] for part in heading["path"])
 
 
 def _at(operation):
@@ -366,7 +385,7 @@ def part(markdown, section=None, lines=None, max_tokens=None, outline_only=False
     headings = outline(markdown)
     result = {
         "outline": [
-            {k: h[k] for k in ("level", "text", "start_line", "end_line")} | {"path": " > ".join(h["path"])}
+            {k: h[k] for k in ("level", "text", "start_line", "end_line")} | {"path": _shown(h)}
             for h in headings
         ],
         "total_lines": total,
