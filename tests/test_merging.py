@@ -128,6 +128,38 @@ async def test_unsafe_merges_are_refused(store, wiki, retired, sids, message):
     assert store.read_page(wiki, "concepts/beta")
 
 
+@pytest.mark.parametrize(
+    ("kept", "owned", "protected"),
+    [
+        ("concepts/alpha", (), False),
+        ("concepts/alpha", ("concepts/alpha",), True),
+        ("concepts/topic/alpha", (), False),
+        ("concepts/topic/alpha", ("concepts/beta",), True),
+    ],
+)
+async def test_protection_of_the_kept_page_after_an_accepted_merge(store, wiki, kept, owned, protected):
+    for cid in owned:
+        store.set_protection(wiki, cid, store.read_page(wiki, cid)["revision"], True)
+
+    class Provider(MergingProvider):
+        async def synthesize(self, evidence, context, wiki_map=None):
+            proposal, usage = await super().synthesize(evidence, context, wiki_map)
+            proposal["pages"][0]["concept_id"] = kept
+            return proposal, usage
+
+    # The kept page is alpha, which keeps the state it had, or a page under a new ID that takes the
+    # place of alpha and beta: it is protected when one of them was.
+    merged_pages = [cid for cid in ("concepts/alpha", "concepts/beta") if cid != kept]
+    retire = [{"concept_id": cid, "merged_into": kept, "reason": "Same topic."} for cid in merged_pages]
+    jobs = Jobs(store, Provider(retire))
+    job = jobs.enqueue(wiki, "human:owner", "new.txt", b"Alpha and beta are the same thing.")
+    await jobs.run(wiki, job["id"])
+    assert jobs.get(wiki, job["id"])["state"] == "needs_review"
+    done = jobs.resolve(wiki, job["id"], True)
+    assert done["state"] == "completed" and set(done["retired"]) == set(merged_pages)
+    assert store.read_page(wiki, kept)["protected"] is protected
+
+
 class ReorganisingProvider:
     def __init__(self, clusters):
         self.clusters, self.calls = clusters, []
