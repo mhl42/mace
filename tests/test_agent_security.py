@@ -8,12 +8,14 @@ import time
 import pytest
 from test_oauth import begin, exchange, register
 from test_oauth import call as mcp_call
+from workspace_fakes import WorkspaceProvider
 
 from mace import audit
 from mace.auth import OWNER
 from mace.errors import MaceError
 from mace.service import RateLimiter
 from mace.store import Store
+from mace.workspace import Workspace
 
 CITED = (
     "---\ntype: Concept\ntitle: {title}\nsources:\n- resource: https://example.com/evidence\n---\n\n{body}\n"
@@ -492,9 +494,10 @@ def test_a_row_keeps_an_id_whole_and_only_the_start_of_a_longer_argument(setup):
     assert newest()["target"] == "c" * 300 + "\u2026 (301 characters)"
     long = "x" * 100_000
     cut = "x" * 300 + "\u2026 (100,000 characters)"
-    for key in audit.TARGET_ARGS:
+    # A topic or a section is first put in the form its tool reads: the next test.
+    for key in [k for k in audit.TARGET_ARGS if k not in audit.NORMALIZED_ARGS]:
         assert audit.tool_detail({key: long})[0] == cut
-    for key in audit.DETAIL_ARGS:
+    for key in [k for k in audit.DETAIL_ARGS if k not in audit.NORMALIZED_ARGS]:
         assert audit.tool_detail({key: long})[1] == {key: cut}
     # A number that a tool takes as a setting is kept; a larger one is named by its size.
     assert audit.tool_detail({"max_tokens": 200_000, "section": 2**200})[1] == {
@@ -518,7 +521,9 @@ def test_a_row_keeps_an_id_whole_and_only_the_start_of_a_longer_argument(setup):
     )
     # The newest row of each tool.
     rows = {r["action"]: r for r in reversed(audit.listing(store, agent.id)["items"])}
-    assert (rows["read_page"]["target"], rows["read_page"]["detail"]) == (cut, {"section": cut})
+    path = "x" * 100 + "\u2026" + "x" * 200 + " (100,000 characters)"
+    section = {"section": path, "normalized": ["section"]}
+    assert (rows["read_page"]["target"], rows["read_page"]["detail"]) == (cut, section)
     assert rows["get_project"]["project_id"] == cut
     assert rows["get_graph"]["detail"] == {"around": cut}
     kept = [f"{i:02d}" + "x" * 298 + "\u2026 (100,002 characters)" for i in range(20)]
@@ -526,13 +531,71 @@ def test_a_row_keeps_an_id_whole_and_only_the_start_of_a_longer_argument(setup):
     assert rows["request_vault_import"]["detail"] == {"fields": kept}
     # Over MCP, and when the rate limit refuses the call.
     reply = mcp_call(client, created["token"], "get_topic", {"topic": long}).json()["result"]
-    assert reply["isError"] and (newest()["action"], newest()["target"]) == ("get_topic", cut)
+    assert reply["isError"] and (newest()["action"], newest()["target"]) == ("get_topic", "x" * 80)
     service.limiter = RateLimiter(per_minute=1, burst=5)
     codes = [refused(service, agent, "get_job", project_id=long, job_id=long).code for _ in range(6)]
     assert codes == ["PROJECT_NOT_FOUND"] * 5 + ["RATE_LIMITED"]
     assert (newest()["outcome"], newest()["project_id"], newest()["target"]) == ("RATE_LIMITED", cut, cut)
     listed = client.get("/api/audit", params={"client_id": agent.id, "limit": 200}).json()["items"]
     assert len(listed) == 17 and max(len(json.dumps(r)) for r in listed) < 10_000
+
+
+async def test_a_long_topic_or_section_is_logged_as_the_tool_reads_it(setup):
+    client, service, project = setup
+    # Two connected projects with pages of the same titles: the topics Alpha and Bravo.
+    other = client.post("/api/projects", json={"name": "Other"}).json()["id"]
+    for p in (project, other):
+        for title in ("Alpha", "Bravo"):
+            text = page(title, f"{title} is described here.")
+            service.call(
+                "create_page", OWNER, project_id=p, concept_id=f"concepts/{title.lower()}", markdown=text
+            )
+        client.patch(f"/api/projects/{p}", json={"connected": True})
+    service.workspace = Workspace(client.app.state.store, provider=WorkspaceProvider())
+    await service.workspace.run(service.workspace.start()["id"])
+    for proposed in service.workspace.connections(OWNER, "proposed"):
+        service.workspace.decide(proposed["id"], True)
+    text = page("Note", "# Note\n\n## Setup\n\nInstall it.\n\n## Saved\n\nKept here.")
+    service.call("create_page", OWNER, project_id=project, concept_id="concepts/note", markdown=text)
+    _, agent = connect(client)
+    store = client.app.state.store
+
+    def newest():
+        row = audit.listing(store, agent.id, limit=1)["items"][0]
+        return row["target"], row["detail"]
+
+    # Padding reads the same topic or section. A row keeps what the tool read, so the reads stay apart.
+    pad = " " * 400
+    for name in ("Alpha", "Bravo"):
+        assert service.call("get_topic", agent, topic=pad + name)["topic"] == name
+        assert newest() == (name.lower(), {"normalized": ["topic"]})
+        assert service.call("list_conflicts", agent, topic=pad + "\n" + name)["items"] == []
+        assert newest() == (name.lower(), {"normalized": ["topic"]})
+    for name in ("Setup", "Saved"):
+        read = service.call(
+            "read_page", agent, project_id=project, concept_id="concepts/note", section=pad + name
+        )
+        assert read["part"]["section"] == "Note > " + name
+        assert newest() == ("concepts/note", {"section": name.lower(), "normalized": ["section"]})
+    path = pad + "NOTE >  >\tsetup "
+    read = service.call("read_page", agent, project_id=project, concept_id="concepts/note", section=path)
+    assert newest()[1]["section"] == "note > setup" and read["part"]["section"] == "Note > Setup"
+    # A path still longer than MAX_TEXT keeps its start and its end, which name the section read.
+    heading = "Requirements for " + "very " * 60 + "long headings"
+    text = page("Long", f"# {heading}\n\n## Alpha\n\nFirst.\n\n## Bravo\n\nSecond.")
+    service.call("create_page", OWNER, project_id=project, concept_id="concepts/long", markdown=text)
+    for name in ("Alpha", "Bravo"):
+        path = f"{heading} > {name}"
+        read = service.call("read_page", agent, project_id=project, concept_id="concepts/long", section=path)
+        assert read["part"]["section"] == path and len(path) == 338
+        kept = path.lower()[:100] + "\u2026" + path.lower()[-200:] + " (338 characters)"
+        assert newest() == ("concepts/long", {"section": kept, "normalized": ["section"]})
+    refused(service, agent, "read_page", project_id=project, concept_id="concepts/note", section="Setup" * 80)
+    kept = "setup" * 20 + "\u2026" + "setup" * 40 + " (400 characters)"
+    assert newest()[1] == {"section": kept, "normalized": ["section"]}
+    # Up to MAX_TEXT characters a topic or section is kept as it was sent.
+    service.call("get_topic", agent, topic=" " * 295 + "Alpha")
+    assert newest() == (" " * 295 + "Alpha", {})
 
 
 def test_tokens_expire_and_old_tokens_never_do(client, tmp_path):
