@@ -463,6 +463,15 @@ def test_a_patch_too_large_to_compare_counts_every_line_from_its_first_to_its_la
     }
 
 
+def test_a_word_replaced_here_and_there_in_a_long_page_is_counted_exactly():
+    before = [f"Line {i} of the page." for i in range(20_000)]
+    after = list(before)
+    for i in range(160, 20_000, 333):  # 60 lines, each about a pass over the page for the comparison
+        after[i] = after[i].replace("page", "book")
+    counts = patch.changes("\n".join(before), "\n".join(after))
+    assert counts == {"lines_added": 60, "lines_removed": 60}
+
+
 @pytest.mark.parametrize("kind", ["swapped", "repeated"])
 def test_counting_the_lines_of_a_patch_cannot_stall_the_service(kind):
     """An agent that may only propose page changes sends the patch, and the count is not a proposal."""

@@ -25,8 +25,9 @@ MAX_TEXT = 2 * MAX_PAGE_BYTES
 # next_lines of a page of 2 MiB, has 15 characters.
 MAX_LINES_LENGTH = 64
 # The most lines difflib may visit to count what a patch added and removed. A patch that changes
-# ten lines of a page of 50,000 lines visits about 500,000; a million take less than half a second.
-MAX_DIFF_STEPS = 1_000_000
+# lines here and there visits about the lines of the page once for each changed line: 50 lines of
+# a page of 50,000 lines, 2.5 million. Three million take less than a second.
+MAX_DIFF_STEPS = 3_000_000
 FRONT_MATTER_KEYS = ("title", "description", "tags", "status", "sources", "type")
 OPERATIONS = (
     "replace",
