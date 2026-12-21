@@ -114,7 +114,9 @@ def parse(markdown: str, path: str, stored: bool = False):
 
 
 def render(meta, body):
-    return "---\n" + yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).strip() + "\n---\n\n" + body
+    # Only the end is trimmed. A first key may start with a character that Python counts as white
+    # space, such as a no-break space; without it, it would be read back as another key.
+    return "---\n" + yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).rstrip() + "\n---\n\n" + body
 
 
 def target_id(path: str, href: str):

@@ -133,6 +133,36 @@ def test_agents_cannot_mark_pages_as_generated_by_mace(store, project, service):
     assert meta["mace"]["protected"] is False
 
 
+def test_a_space_before_the_first_key_does_not_make_it_generated_or_mace(store, project, service):
+    # A key that starts with an en space is an ordinary key of the writer's. Stored without the space,
+    # it would claim that MACE generated the page, or add a second `mace` block that the review hides.
+    space = chr(0x2002)
+    tail = "type: Note\ntitle: n\nsources:\n- resource: https://example.com\n---\n\nbody\n"
+    for name, value in (("generated", "\n  by: mace/9.9"), ("mace", "\n  note: Text that no review shows.")):
+        text = f"---\n{space}{name}:{value}\n{tail}"
+        service.call("create_page", AGENT, project_id=project, concept_id=f"concepts/{name}", markdown=text)
+        page = store.read_page(project, f"concepts/{name}")
+        meta = page["metadata"]
+        assert "generated" not in meta and meta["mace"] == {"protected": False, "asserted_metadata": True}
+        assert meta[space + name] == okf.parse(text, "concepts/x.md")[0][space + name]
+        system = [line for line in page["markdown"].split("\n") if line.startswith(("mace:", "generated:"))]
+        assert system == ["mace:"]
+
+
+def test_a_patch_of_the_front_matter_keeps_a_space_before_the_first_key(store, project, service):
+    space = chr(0x2002)
+    text = f"---\n{space}generated:\n  by: mace/9.9\n{space}note: kept\ntype: Note\ntitle: n\n"
+    text += "sources:\n- resource: https://example.com\n---\n\nbody\n"
+    service.call("create_page", AGENT, project_id=project, concept_id="concepts/k", markdown=text)
+    revision = store.read_page(project, "concepts/k")["revision"]
+    operations = [{"op": "set_front_matter", "front_matter": {"description": "d"}}]
+    args = {"project_id": project, "concept_id": "concepts/k", "expected_revision": revision}
+    service.call("patch_page", AGENT, **args, operations=operations)
+    meta = store.read_page(project, "concepts/k")["metadata"]
+    assert meta["description"] == "d" and meta[space + "note"] == "kept"
+    assert meta[space + "generated"] == {"by": "mace/9.9"} and not {"generated", "note"} & set(meta)
+
+
 def test_owner_edits_keep_existing_system_metadata_but_cannot_add_it(store, project):
     generated = (
         "---\ntype: Note\ntitle: g\ngenerated:\n  by: mace/0.2.0\n  at: '2026-01-01'\nmace:\n  managed: true\n"
