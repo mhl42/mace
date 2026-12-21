@@ -2,6 +2,7 @@
 
 import pytest
 from test_agent_security import connect, pages, review, setup  # noqa: F401  (the fixture)
+from test_links import completes
 
 from mace import patch
 from mace.auth import OWNER
@@ -257,3 +258,50 @@ def test_patched_sources_must_be_real_and_a_read_only_connection_cannot_patch(se
                 operations=invented,
             )
         assert refused.value.code == code
+
+
+def lines_of(spec):
+    part = patch.part(PAGE, lines=spec)
+    return part["start_line"], part["end_line"]
+
+
+def test_lines_takes_a_short_range_in_the_forms_it_took():
+    total = len(PAGE.split("\n")) - 1
+    for spec in ("9-11", " 9 - 11 ", "\t9\t-\t11\n", "009-0011"):
+        assert lines_of(spec) == (9, 11), spec
+    assert lines_of("9") == lines_of(" 9 ") == (9, 9)
+    assert lines_of("9-") == lines_of("9 - ") == (9, total)
+    # Digits of other scripts are read as before; a superscript is not a digit.
+    assert lines_of(chr(0x0669) + "-" + chr(0x0661) * 2) == (9, 11)
+    # 64 characters, the longest value: padded, and with an end far past the page.
+    assert lines_of(" " * 60 + "9-11") == (9, 11)
+    assert lines_of("9-" + "9" * 62) == (9, total)
+    for spec in (" ", "-", "-9", "9-11-12", "9 11", "x", chr(0x00B2), "11-9", "0-3", "0"):
+        with pytest.raises(MaceError) as refused:
+            patch.part(PAGE, lines=spec)
+        assert refused.value.code == "VALIDATION_ERROR", spec
+
+
+def test_a_longer_lines_value_is_refused_unread():
+    for spec in (" " * 61 + "9-11", "9" * 65, "9" * 100, "9-" + " " * 100):
+        with pytest.raises(MaceError) as refused:
+            patch.part(PAGE, lines=spec)
+        # Refused for its form: it was not read as a number and compared with the page.
+        assert refused.value.code == "VALIDATION_ERROR" and "total_lines" not in refused.value.details
+
+
+def test_a_lines_value_of_spaces_cannot_stall_the_service():
+    """Any connection sends lines, a read-only one too, and may send 1 MiB."""
+    code = """
+import sys
+from mace import patch
+from mace.errors import MaceError
+
+try:
+    patch.part("One line.\\n", lines="1-" + " " * int(sys.argv[1]) + "x")
+except MaceError as refused:
+    assert refused.code == "VALIDATION_ERROR"
+else:
+    raise SystemExit("accepted")
+"""
+    assert completes(code, 20, str(512 * 1024))

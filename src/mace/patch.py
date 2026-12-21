@@ -15,6 +15,9 @@ from .errors import MaceError
 from .util import token_count
 
 MAX_OPERATIONS = 50
+# A lines value is a range such as 40-80. The longest that read_page itself hands out, as
+# next_lines of a page of 2 MiB, has 15 characters.
+MAX_LINES_LENGTH = 64
 FRONT_MATTER_KEYS = ("title", "description", "tags", "status", "sources", "type")
 OPERATIONS = (
     "replace",
@@ -256,7 +259,10 @@ def changes(before, after):
 
 
 def _lines(spec, total):
-    match = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d*)\s*)?", spec or "")
+    # A longer value is refused unread: on a long run of spaces the pattern tries every way to
+    # divide it, and a number of any length would go to int().
+    short = len(spec or "") <= MAX_LINES_LENGTH
+    match = short and re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d*)\s*)?", spec or "")
     if not match:
         raise MaceError("VALIDATION_ERROR", "lines takes a range such as 40-80, or 40- for the rest.")
     start = int(match.group(1))
