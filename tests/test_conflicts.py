@@ -140,6 +140,27 @@ async def test_a_scoped_difference_adds_a_note_on_both_pages(client, topic):
     assert "Scoped difference" in store.read_page(ids["North"], "concepts/vat")["body"]
 
 
+async def test_a_waiting_scoped_note_does_not_name_the_other_project_to_an_agent(client, topic):
+    """Of a note that waits for review, a connection scoped to one project reads the title only."""
+    ids, workspace, _ = topic
+    await workspace.run(workspace.start()["id"])
+    [conflict] = workspace.conflicts(OWNER, "open")
+    await workspace.resolve_conflict(conflict["id"], "scoped")
+    service = client.app.state.service
+    _, alone = agent(client, projects=[ids["South"]])
+    reviews = service.call("list_reviews", alone, project_id=ids["South"])
+    feed = service.call("recent_changes", alone, project_id=ids["South"])
+    title = "Note a scoped difference with a page of another project"
+    assert [r["title"] for r in reviews["items"]] == [title]
+    assert [w["title"] for w in feed["waiting"]] == [title]
+    for seen in (reviews, feed):
+        assert "North" not in str(seen) and ids["North"] not in str(seen)
+    # The owner reviews the note itself, and the note names the project.
+    [proposal] = client.get("/api/workspace/proposals", params={"project_id": ids["South"]}).json()["items"]
+    assert proposal["message"] == title and proposal["conflict_id"] == conflict["id"]
+    assert "in North gives a different account" in proposal["after"]
+
+
 async def test_agents_and_context_see_conflicts_only_inside_their_scope(client, topic):
     ids, workspace, _ = topic
     await workspace.run(workspace.start()["id"])
