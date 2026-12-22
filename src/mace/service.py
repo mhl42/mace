@@ -511,7 +511,7 @@ class Service:
             return self.store.source_exists(project_id, source_id)
         if not isinstance(resource, str):
             return False
-        if re.fullmatch(r"https?://[^\s/]+\S*", resource):
+        if re.fullmatch(r"https?://[^\s/]\S*", resource):
             return True
         match = re.fullmatch(r"/?references/([^/]+)/[^/]+\.md", resource) or re.fullmatch(
             r"src-[0-9a-f]{24}", resource
