@@ -26,7 +26,7 @@ The review finishes when every page has a decision. Then:
 
 - A page accepted as written stays under automatic management.
 - A page you edited before accepting becomes **protected**: later sources can only propose changes to it.
-- A protected page stays protected, also when the proposal moves it or merges it into a new page.
+- A protected page stays protected, also when the proposal moves it or merges it into another page.
 
 **Request changes** (on **Notes and sources**) sends the proposal back with your note. The model tries again with your note as guidance; that costs another model call, and the new proposal waits for you.
 
