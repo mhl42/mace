@@ -4,11 +4,17 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-22
+
 ### Security
 
 - A connection that may publish directly can no longer mark an existing page draft without review: draft takes a page out of search and context.
 - Notes that Find connections adds to a page (a correction, "possibly outdated", a scoped difference) link the other page as See also does, without naming its project, so connections scoped to the page's project do not learn it.
 - Page titles and claims in those notes and in See also links can no longer start a link or an autolink.
+
+### Fixed
+
+- On the agent approval page, Allow access centres its label like Deny (#80).
 
 ## [0.5.1] - 2026-12-22
 
@@ -164,7 +170,8 @@ The first published release. It includes 0.1.0, which was tagged but not publish
 - Synthesis budgets follow the selected model (#9).
 - CI, release and dependency rules (#10, #11).
 
-[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/mhl42/mace/releases/tag/v0.5.2
 [0.5.1]: https://github.com/mhl42/mace/releases/tag/v0.5.1
 [0.5.0]: https://github.com/mhl42/mace/releases/tag/v0.5.0
 [0.4.0]: https://github.com/mhl42/mace/releases/tag/v0.4.0
