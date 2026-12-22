@@ -4,6 +4,12 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-23
+
+### Changed
+
+- PDF import uses pypdf 7.2.0, which adds limits against oversized or malformed PDFs (#84).
+
 ### Fixed
 
 - Reorganise in parts no longer fails, after its model calls, when the parts together change more than 50 pages.
@@ -177,7 +183,8 @@ The first published release. It includes 0.1.0, which was tagged but not publish
 - Synthesis budgets follow the selected model (#9).
 - CI, release and dependency rules (#10, #11).
 
-[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/mhl42/mace/releases/tag/v0.5.3
 [0.5.2]: https://github.com/mhl42/mace/releases/tag/v0.5.2
 [0.5.1]: https://github.com/mhl42/mace/releases/tag/v0.5.1
 [0.5.0]: https://github.com/mhl42/mace/releases/tag/v0.5.0
