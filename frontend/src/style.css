@@ -1606,6 +1606,8 @@ code {
 .oauth-consent .consent-actions button {
   width: 100%;
   margin: 0;
+  /* Centred like Deny: the pairing card spreads its primary button for an arrow these have not. */
+  justify-content: center;
 }
 /* Leaving the page is not a third answer to the request. */
 .oauth-consent .back-link {

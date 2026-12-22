@@ -576,6 +576,18 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
+  // Deny and Allow access hold their labels in the middle, the same way.
+  const offsets = await page.evaluate(() =>
+    [...document.querySelectorAll(".consent-actions button")].map((b) => {
+      const box = b.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(b);
+      const text = range.getBoundingClientRect();
+      return Math.abs(text.left + text.width / 2 - (box.left + box.width / 2));
+    }),
+  );
+  expect(offsets).toHaveLength(2);
+  for (const offset of offsets) expect(offset).toBeLessThan(2);
   await page.getByLabel("Add sources").check();
   await page.getByLabel("Propose page changes").check();
   await page.route("**/oauth-test-callback?*", (route) =>
