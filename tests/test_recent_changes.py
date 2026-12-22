@@ -152,7 +152,15 @@ def test_since_that_is_neither_a_number_nor_a_time_is_refused(setup):  # noqa: F
     _, agent = connect(client)
     pages_at(service, project, a=0)
     # isdigit() is true for a superscript two, and SQLite holds no integer from 2**63 on.
-    for since in ("\N{SUPERSCRIPT TWO}", "9" * 20, str(2**63)):
+    for since in (
+        "\N{SUPERSCRIPT TWO}",
+        "9" * 20,
+        str(2**63),
+        "c",
+        "c\N{SUPERSCRIPT TWO}",
+        "c" + str(2**63),
+        "c-1",
+    ):
         with pytest.raises(MaceError) as bad:
             changes(service, agent, project, since=since)
         assert bad.value.code == "VALIDATION_ERROR", since
@@ -167,3 +175,91 @@ def test_a_connection_sees_only_its_projects(setup):  # noqa: F811
     with pytest.raises(MaceError) as refused:
         changes(service, agent, other)
     assert refused.value.code == "PROJECT_NOT_FOUND"  # Out of scope looks like no project at all.
+
+
+def digits(cursor):
+    return int("".join(c for c in cursor if c.isdigit()))
+
+
+def test_next_and_seq_tell_nothing_about_other_projects(setup):  # noqa: F811
+    client, service, alpha = setup
+    beta = client.post("/api/projects", json={"name": "Beta"}).json()["id"]
+    _, agent = connect(client, projects=[alpha])
+    cursor = changes(service, agent, alpha)["next"]
+    seen = []
+    for round_, elsewhere in enumerate((7, 0, 3)):
+        for n in range(elsewhere):
+            service.call(
+                "create_page",
+                OWNER,
+                project_id=beta,
+                concept_id=f"concepts/b{round_}-{n}",
+                markdown=page("B"),
+            )
+        service.call(
+            "create_page", OWNER, project_id=alpha, concept_id=f"concepts/a{round_}", markdown=page("A")
+        )
+        result = changes(service, agent, alpha, since=cursor)
+        assert [i["concept_id"] for i in result["items"]] == [f"concepts/a{round_}"]
+        seen.append((digits(result["next"]), result["items"][0]["seq"]))
+        cursor = result["next"]
+    # One change in Alpha per round moves both by one, whatever Beta wrote in between.
+    assert [n - seen[0][0] for n, _ in seen] == [0, 1, 2]
+    assert [position for _, position in seen] == [1, 2, 3]
+
+
+def test_a_numeric_next_from_an_earlier_version_still_works_once(setup):  # noqa: F811
+    client, service, project = setup
+    _, agent = connect(client)
+    pages_at(service, project, a=0)
+    with service.store.sql() as db:
+        legacy = db.execute("SELECT max(seq) FROM revisions WHERE project=?", (project,)).fetchone()[0]
+    pages_at(service, project, b=1)
+    result = changes(service, agent, project, since=str(legacy))
+    assert [i["concept_id"] for i in result["items"]] == ["concepts/b"]
+    assert not result["next"].isdigit()  # The next cursor is the new kind.
+    assert changes(service, agent, project, since=result["next"])["items"] == []
+    pages_at(service, project, c=2)
+    assert changed(service, agent, project, result["next"]) == "c"
+
+
+def test_next_survives_pruned_history(setup):  # noqa: F811
+    client, service, project = setup
+    _, agent = connect(client)
+    first = service.call(
+        "create_page", OWNER, project_id=project, concept_id="concepts/a", markdown=page("a")
+    )
+    service.call(
+        "update_page",
+        OWNER,
+        project_id=project,
+        concept_id="concepts/a",
+        markdown=page("a", "Changed."),
+        expected_revision=first["revision"],
+    )
+    cursor = changes(service, agent, project)["next"]
+    service.store.clear_history(project, "concepts/a")
+    assert changes(service, agent, project)["next"] == cursor
+    pages_at(service, project, b=0)
+    assert changed(service, agent, project, cursor) == "b"
+
+
+def test_revisions_from_before_project_positions_are_numbered(setup):  # noqa: F811
+    client, service, alpha = setup
+    beta = client.post("/api/projects", json={"name": "Beta"}).json()["id"]
+    for project, name in ((alpha, "a"), (beta, "b"), (alpha, "c")):
+        service.call(
+            "create_page", OWNER, project_id=project, concept_id=f"concepts/{name}", markdown=page(name)
+        )
+    _, agent = connect(client)
+    before = changes(service, agent, alpha)
+    store = service.store
+    with store.sql() as db:
+        db.execute("DROP INDEX IF EXISTS revisions_position")
+        db.execute("ALTER TABLE revisions DROP COLUMN position")
+        db.execute("DROP TABLE revision_positions")
+        store._number_revisions(db)
+    assert changes(service, agent, alpha) == before
+    assert [i["seq"] for i in before["items"]] == [1, 2]
+    pages_at(service, beta, d=0)
+    assert [i["seq"] for i in changes(service, agent, beta)["items"]][-1] == 2

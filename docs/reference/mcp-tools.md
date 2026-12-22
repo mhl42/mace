@@ -288,7 +288,8 @@ range is VALIDATION_ERROR, an unknown source SOURCE_NOT_FOUND. Needs mace:read. 
 What changed in a project's pages since you last looked: each page created, changed
 or deleted, oldest first, with when, who (the owner, MACE, or an agent connection and its
 label) and the change message, plus the proposals still waiting for the owner's review.
-Keep next and pass it as since next time; more means call again now with since=next.
+Keep next, an opaque cursor for this project, and pass it as since next time; more means
+call again now with since=next.
 Sources and generated indexes are left out. Needs mace:read.
 
 | Argument | Type | Required | Description |

@@ -41,6 +41,8 @@ LOG_TRIMMED = "## Older entries\n\n- Earlier entries were removed to keep this l
 # Changes MACE makes on its own, such as tag normalization. Never the owner's writing.
 SYSTEM = "mace:system"
 MAX_FILTER_TAGS = 20
+# recent_changes cursors: this prefix and a position among the revisions of one project.
+CURSOR = "c"
 # Spelling suggestions compare tag pairs; only the most used tags take part, to bound the work.
 MAX_SPELLING_TAGS = 1000
 # The graph view and get_graph answer with at most this many nodes, and look this many links out.
@@ -296,6 +298,8 @@ class Store:
                 self.db.execute(
                     "UPDATE pages SET support=?,uncited=? WHERE rowid=?", (state, count, row["rowid"])
                 )
+        if "position" not in {row["name"] for row in self.db.execute("PRAGMA table_info(revisions)")}:
+            self._number_revisions(self.db)
         if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
             self.db.execute("DELETE FROM search")
             for row in self.db.execute("SELECT rowid,* FROM pages WHERE diagnostic IS NULL").fetchall():
@@ -678,6 +682,29 @@ class Store:
             journal.unlink()
             fsync_dir(journal.parent)
 
+    @staticmethod
+    def _number_revisions(db):
+        """Give each revision its position in its project: 1, 2, 3 in the order they were made.
+
+        recent_changes hands positions out as cursors. seq counts the revisions of every project
+        together, so it would tell a connection how much the owner writes in projects it cannot
+        see. revision_positions keeps the last position of each project, so a position is never
+        given twice, also after the newest revisions are pruned."""
+        db.execute("ALTER TABLE revisions ADD COLUMN position INTEGER")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS revision_positions (project TEXT PRIMARY KEY, last INTEGER NOT NULL)"
+        )
+        db.execute(
+            """UPDATE revisions SET position=(SELECT n FROM
+            (SELECT seq AS s, row_number() OVER (PARTITION BY project ORDER BY seq) AS n FROM revisions)
+            WHERE s=revisions.seq)"""
+        )
+        db.execute(
+            """INSERT OR REPLACE INTO revision_positions(project,last)
+            SELECT project, max(position) FROM revisions GROUP BY project"""
+        )
+        db.execute("CREATE INDEX IF NOT EXISTS revisions_position ON revisions(project,position)")
+
     def _record_revision(self, db, project_id, cid, old, data, actor, message, at):
         """Append one page state to the bounded history.
 
@@ -703,10 +730,17 @@ class Store:
         # A file that is too large to be a valid page is recorded without its bytes.
         stored = data if data is None or len(data) <= okf.MAX_PAGE_BYTES else None
         rows.append((new, stored, actor or "unknown", message or ""))
-        db.executemany(
-            "INSERT INTO revisions(project,id,revision,data,at,actor,message) VALUES (?,?,?,?,?,?,?)",
-            [(project_id, cid, revision, blob, at or now(), who, why) for revision, blob, who, why in rows],
-        )
+        for revision, blob, who, why in rows:
+            position = db.execute(
+                """INSERT INTO revision_positions(project,last) VALUES (?,1)
+                ON CONFLICT(project) DO UPDATE SET last=last+1 RETURNING last""",
+                (project_id,),
+            ).fetchone()[0]
+            db.execute(
+                """INSERT INTO revisions(project,id,revision,data,at,actor,message,position)
+                VALUES (?,?,?,?,?,?,?,?)""",
+                (project_id, cid, revision, blob, at or now(), who, why, position),
+            )
         total = 0
         for count, row in enumerate(
             db.execute(
@@ -1463,15 +1497,21 @@ class Store:
             where, values, after = ["r.project=?"], [project_id], None
             if since is not None and str(since).strip():
                 since = str(since).strip()
+                legacy = since.isdigit()
+                number = since if legacy else since.removeprefix(CURSOR)
                 try:
                     # isdigit() is also true for ², which is no number. SQLite holds integers below 2**63.
-                    if since.isdigit() and int(since) < 2**63:
-                        after = int(since)
+                    if (legacy or since.startswith(CURSOR)) and number.isdigit() and int(number) < 2**63:
+                        after = int(number)
                 except ValueError:
                     pass
                 if after is not None:
-                    where.append("r.seq>?")
+                    # A next from earlier versions is a plain number: the global seq. It works once;
+                    # the answer carries a cursor of this project's own positions.
+                    where.append("r.seq>?" if legacy else "r.position>?")
                     values.append(after)
+                    if legacy:
+                        after = None
                 else:
                     try:
                         moment = datetime.fromisoformat(since.replace("Z", "+00:00"))
@@ -1494,7 +1534,7 @@ class Store:
                     values.extend([at + "Z", at[:19] + "Z"])
             with self.sql() as db:
                 rows = db.execute(
-                    f"""SELECT r.seq,r.id,r.revision,r.at,r.actor,r.message,c.label,
+                    f"""SELECT r.seq,r.position,r.id,r.revision,r.at,r.actor,r.message,c.label,
                     (SELECT count(*) FROM revisions e WHERE e.project=r.project AND e.id=r.id AND e.seq<r.seq)
                         AS earlier,
                     json_extract(p.metadata,'$.title') AS title
@@ -1504,9 +1544,9 @@ class Store:
                     ORDER BY r.seq {"ASC" if len(where) > 1 else "DESC"} LIMIT 5000""",
                     values,
                 ).fetchall()
-                last = db.execute("SELECT max(seq) FROM revisions WHERE project=?", (project_id,)).fetchone()[
-                    0
-                ]
+                last = db.execute(
+                    "SELECT last FROM revision_positions WHERE project=?", (project_id,)
+                ).fetchone()
             kept = [
                 r
                 for r in rows
@@ -1522,7 +1562,7 @@ class Store:
                 kept = kept[:limit]
             items = [
                 {
-                    "seq": r["seq"],
+                    "seq": r["position"],
                     "concept_id": r["id"],
                     "title": r["title"] or r["id"].rsplit("/", 1)[-1],
                     "change": "deleted"
@@ -1537,10 +1577,10 @@ class Store:
                 for r in kept
             ]
             # Without more, next is the newest change seen, so a later call starts after it.
-            following = items[-1]["seq"] if more else (last or 0)
+            following = items[-1]["seq"] if more else (last[0] if last else 0)
             if after is not None and not items and not more:
                 following = max(following, after)
-            return {"project_id": project_id, "items": items, "next": str(following), "more": more}
+            return {"project_id": project_id, "items": items, "next": CURSOR + str(following), "more": more}
 
     def read_revision(self, project_id, concept_id, seq):
         """Read one retained state and the change that it made to the state before it."""
