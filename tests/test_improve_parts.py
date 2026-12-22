@@ -324,3 +324,37 @@ def test_a_job_held_by_a_running_reorganise_says_it_waits_for_it_to_finish():
         "Waiting for your review of concepts/y (in “plan.txt”). "
         "Waiting for “Reorganise concepts · 3 parts” to finish: it is changing the same pages."
     )
+
+
+async def test_a_part_cannot_replace_a_page_it_was_not_shown(paired, monkeypatch):
+    client, app = paired
+    pid, job_id, _ = setup(client, app, monkeypatch)
+    # Part 2 writes under the ID of p01, a page only part 1 was given (and did not rewrite).
+    replies = {
+        1: {"pages": [item(flat(2), "Two, revised.", flat(2))], "retired": [], "warnings": []},
+        2: {
+            "pages": [item(flat(1), "Written without seeing the page.", flat(3))],
+            "retired": [],
+            "warnings": [],
+        },
+        3: {"pages": [item(flat(5), "Five.", flat(5))], "retired": [], "warnings": []},
+    }
+    monkeypatch.setitem(REPLIES, 1, replies[1])
+    monkeypatch.setitem(REPLIES, 2, replies[2])
+    monkeypatch.setitem(REPLIES, 3, replies[3])
+    await app.state.jobs.run(pid, job_id)
+    held = job_state(client, pid, job_id)
+    assert held["state"] == "needs_review", held
+    review = client.get(f"/api/projects/{pid}/jobs/{job_id}/review").json()
+    outdated = {i["concept_id"]: i["outdated"] for i in review["items"]}
+    assert outdated == {flat(1): True, flat(2): False, flat(5): False}
+    assert any(f"Part 2 wrote {flat(1)}" in w for w in held["warnings"])
+    [listed] = app.state.jobs.reviews()
+    assert listed["outdated_pages"] == [flat(1)]
+    decide = f"/api/projects/{pid}/jobs/{job_id}/review/pages"
+    refused = client.post(decide, json={"decisions": [{"concept_id": flat(1), "decision": "accept"}]})
+    assert refused.status_code == 409 and "which the model did not see" in refused.text
+    assert "Fact 1." in client.get(f"/api/projects/{pid}/page", params={"concept_id": flat(1)}).text
+    # The part's other pages, and the other parts', are accepted as usual.
+    accepted = client.post(decide, json={"decisions": [{"concept_id": flat(5), "decision": "accept"}]})
+    assert accepted.status_code == 200, accepted.text
