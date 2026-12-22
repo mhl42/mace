@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import json
 import os
@@ -74,7 +75,14 @@ def safe_path(root: Path, relative: str):
     target = root
     for part in p.parts:
         target = target / part
-        if target.is_symlink():
+        try:
+            linked = target.is_symlink()
+        except OSError as exc:
+            # macOS refuses a path of more than 1,024 bytes; before Python 3.14 is_symlink raises that.
+            if exc.errno != errno.ENAMETOOLONG:
+                raise
+            raise MaceError("VALIDATION_ERROR", "The path is too long.") from None
+        if linked:
             raise MaceError("VALIDATION_ERROR", "Symbolic links are not allowed.")
     if not target.resolve().is_relative_to(root.resolve()):
         raise MaceError("VALIDATION_ERROR", "Path escapes the project.")
