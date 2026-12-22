@@ -228,6 +228,7 @@ class Store:
         self._locks = {}
         self._unavailable = set()
         self._file_stats = {}
+        self._revalidated = set()  # Projects whose indexed pages were validated again since start.
         self._registry_lock = threading.RLock()
         self._db_lock = threading.RLock()
         self.db = sqlite3.connect(self.root / "state.sqlite", check_same_thread=False)
@@ -907,10 +908,18 @@ class Store:
                 stat = path.stat()
                 signature = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
                 cache_key = (project_id, rel)
-                # A page indexed before folders named like a generated file were refused is indexed again,
-                # now with a diagnostic.
+                # A page indexed before a validation rule existed is validated again: one in a folder
+                # named like a generated file, or, once per project, one nested beyond the limit.
                 outdated = (
-                    old is not None and old["diagnostic"] is None and okf.generated_folder(rel) is not None
+                    old is not None
+                    and old["diagnostic"] is None
+                    and (
+                        okf.generated_folder(rel) is not None
+                        or (
+                            project_id not in self._revalidated
+                            and okf.json_depth(old["metadata"]) > okf.MAX_FRONTMATTER_DEPTH
+                        )
+                    )
                 )
                 if old is not None and self._file_stats.get(cache_key) == signature and not outdated:
                     continue
@@ -918,6 +927,7 @@ class Store:
                 self._file_stats[cache_key] = signature
                 if old is None or old["revision"] != digest(data) or outdated:
                     changes["wiki/" + rel] = data
+            self._revalidated.add(project_id)
             for cid in previous:
                 self._file_stats.pop((project_id, cid + ".md"), None)
                 changes["wiki/" + cid + ".md"] = None
