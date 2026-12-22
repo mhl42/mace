@@ -6,12 +6,13 @@ import sqlite3
 import time
 
 import pytest
-from test_oauth import begin, exchange, register
+from test_oauth import approve, begin, exchange, refresh, register
 from test_oauth import call as mcp_call
 
 from mace import audit
 from mace.auth import OWNER
 from mace.errors import MaceError
+from mace.oauth import OAuth
 from mace.service import RateLimiter
 from mace.store import Store
 
@@ -497,6 +498,68 @@ def test_tokens_expire_and_old_tokens_never_do(client, tmp_path):
         json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
     )
     assert response.status_code == 401
+
+
+def vault_grant(client):
+    """An OAuth client that asked for every scope and was approved ingest, pages and vault."""
+    app = register(client)
+    request_id = begin(client, app, scope="mace:read mace:write mace:vault")
+    granted = client.post(
+        "/api/oauth/requests/" + request_id,
+        json={"allow": True, "capabilities": ["ingest", "pages", "vault"]},
+    ).json()
+    code = granted["redirect_uri"].split("code=")[1].split("&")[0]
+    return app, exchange(client, app, code).json()
+
+
+def vault_result(client, token):
+    return mcp_call(client, token, "request_vault_access", {"purpose": "ID", "fields": ["number"]}).json()[
+        "result"
+    ]
+
+
+def test_a_token_refreshed_without_the_vault_scope_cannot_use_the_vault(client):
+    app, tokens = vault_grant(client)
+    assert not vault_result(client, tokens["access_token"]).get("isError")
+    narrowed = refresh(client, app, tokens["refresh_token"], scope="mace:read").json()
+    assert narrowed["scope"] == "mace:read"
+    result = vault_result(client, narrowed["access_token"])
+    assert result["isError"] and "FORBIDDEN" in result["content"][0]["text"], result
+    # A later refresh that names no scope keeps the narrowed scope, and so stays without the vault.
+    again = refresh(client, app, narrowed["refresh_token"]).json()
+    assert again["scope"] == "mace:read"
+    assert vault_result(client, again["access_token"])["isError"]
+
+
+def test_a_grant_from_before_the_vault_scope_keeps_the_vault(client):
+    # Grants made before mace:vault existed carry no scope record, and the migration gave their
+    # connections vault; their tokens never name mace:vault.
+    app = register(client)
+    tokens = exchange(client, app, approve(client, begin(client, app), writable=True)).json()
+    with client.app.state.store.sql() as db:
+        db.execute("UPDATE oauth_grants SET scopes=NULL")
+        db.execute(
+            "UPDATE clients SET capabilities=? WHERE id LIKE 'oauth-%'", ('["ingest","pages","vault"]',)
+        )
+    assert not vault_result(client, tokens["access_token"]).get("isError")
+    narrowed = refresh(client, app, tokens["refresh_token"], scope="mace:read").json()
+    assert not vault_result(client, narrowed["access_token"]).get("isError")
+
+
+def test_grants_from_before_the_scope_record_are_backfilled_from_their_tokens(client):
+    app, tokens = vault_grant(client)
+    store = client.app.state.store
+    with store.sql() as db:
+        db.execute("ALTER TABLE oauth_grants DROP COLUMN scopes")
+    OAuth(store, client.app.state.credentials, client.app.state.oauth.origin)
+    with store.sql() as db:
+        assert json.loads(db.execute("SELECT scopes FROM oauth_grants").fetchone()[0]) == [
+            "mace:read",
+            "mace:write",
+            "mace:vault",
+        ]
+    narrowed = refresh(client, app, tokens["refresh_token"], scope="mace:read").json()
+    assert vault_result(client, narrowed["access_token"])["isError"]
 
 
 def test_connections_from_before_capabilities_keep_what_they_could_do(tmp_path):
