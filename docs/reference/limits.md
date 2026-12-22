@@ -123,3 +123,8 @@ them.
 | A completed job's captured original in staging | 7 days |
 | Find connections runs | The latest 20 |
 | Entries in a project's change log page | 1,000 |
+
+A version's diff in page history is compared line by line when each side has at most 5,000 lines
+and the changed parts of the two sides make at most 1,000,000 line pairs. A larger change is shown
+as one block: every line from the first to the last changed line, removed and added, with a note
+that says so.

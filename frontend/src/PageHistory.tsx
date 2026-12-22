@@ -13,7 +13,11 @@ type Entry = {
   deleted: boolean;
   current: boolean;
 };
-type Detail = Entry & { markdown: string | null; diff: string };
+type Detail = Entry & {
+  markdown: string | null;
+  diff: string;
+  diff_simplified?: boolean;
+};
 
 const actorName = (entry: Entry) =>
   entry.actor_label
@@ -150,6 +154,13 @@ export function PageHistory({
             {detail ? (
               <>
                 <h3>What this change did</h3>
+                {detail.diff_simplified && (
+                  <p className="muted small">
+                    This change is too large to compare line by line. It shows
+                    every line between the first and the last change as removed
+                    and added.
+                  </p>
+                )}
                 {detail.diff ? (
                   <pre className="diff" aria-label="Change">
                     {detail.diff.split("\n").map((line, index) => (
