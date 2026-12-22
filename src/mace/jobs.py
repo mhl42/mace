@@ -3341,6 +3341,16 @@ class Jobs:
                 context.setdefault(page["concept_id"], page)
             bases.update(record.get("bases") or {})
             snapshots.update({s["id"]: s for s in record.get("snapshots") or []})
+        # A part may replace only the pages it was shown: its own, and those earlier parts gave it in
+        # full. A page it wrote under the ID of any other has no base, so the review marks it outdated
+        # and accepting it is refused, as for any page the model did not see.
+        unseen = {}
+        for cid, (k, _, _) in pages.items():
+            record = records[k - 1]
+            shown = {p["concept_id"] for p in record["context"]} | set(record.get("given") or [])
+            if cid not in shown:
+                bases[cid] = None
+                unseen.setdefault(k, []).append(cid)
         reasons = {
             _norm(i["concept_id"]): i.get("reason", "")
             for record in records
@@ -3355,6 +3365,12 @@ class Jobs:
         for k, record in enumerate(records, 1):
             for note in [*record.get("warnings", []), *(record.get("proposal") or {}).get("warnings", [])]:
                 warnings.append(f"Part {k}: {note}")
+        for k, cids in sorted(unseen.items()):
+            if any(self._current(job["project_id"], cid) for cid in cids):
+                warnings.append(
+                    f"Part {k} wrote {', '.join(sorted(cids))}, which it was not shown; it would replace an "
+                    "existing page and cannot be accepted."
+                )
         overlaps = {cid: parts for cid, parts in writers.items() if len(parts) > 1 and cid in pages}
         if overlaps:
             warnings.append(
