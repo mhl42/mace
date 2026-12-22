@@ -53,7 +53,7 @@ Linux or macOS with Python 3.11 or later. Tesseract is needed for OCR of scans a
 ```bash
 # macOS:          brew install python@3.14 tesseract   (then use python3.14 below)
 # Ubuntu/Debian:  sudo apt-get install python3-venv tesseract-ocr tesseract-ocr-eng libseccomp2
-VERSION=0.5.2
+VERSION=0.5.3
 URL=https://github.com/mhl42/mace/releases/download/v$VERSION
 python3 -m venv ~/.local/share/mace-app
 ~/.local/share/mace-app/bin/pip install --require-hashes -r "$URL/requirements.lock"
