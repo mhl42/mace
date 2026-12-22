@@ -129,18 +129,32 @@ class Uploads:
             }
         return token, moment + UPLOAD_SECONDS
 
-    def known(self, token):
-        """Whether a link is unused and not expired. A good link is left for redeem; an expired
-        one is removed, as redeem would remove it."""
+    def claim(self, token):
+        """The ticket of an unused, unexpired link that no other request is reading a file for, now
+        marked as being read; None otherwise. An expired link is removed, as redeem would remove it."""
         if len(token) > 200:
-            return False
+            return None
         key = self.key(token)
         with self.lock:
             ticket = self.tickets.get(key)
             if ticket and ticket["expires"] <= time.time():
                 del self.tickets[key]
-                return False
-        return ticket is not None
+                return None
+            if ticket is None or ticket.get("reading"):
+                return None
+            ticket["reading"] = True
+            return dict(ticket)
+
+    def release(self, token):
+        """Let a link that was claimed but not spent be used again, as after a request that failed."""
+        with self.lock:
+            ticket = self.tickets.get(self.key(token)) if len(token) <= 200 else None
+            if ticket:
+                ticket["reading"] = False
+
+    def drop(self, token):
+        with self.lock:
+            self.tickets.pop(self.key(token), None)
 
     def redeem(self, token):
         """The ticket of a link, removed so that it works only once; None if unknown or expired."""
@@ -344,9 +358,22 @@ class Service:
         }
 
     def check_upload(self, token):
-        """Refuse an unknown or expired link before its file is read. A good link stays unused."""
-        if not self.uploads.known(token):
+        """Refuse a link before its file is read: unknown, expired, being read by another request, or
+        made by a connection that is revoked now. A good link is claimed until it is spent or released,
+        so concurrent requests cannot each have a file read for one link."""
+        ticket = self.uploads.claim(token)
+        if ticket is None:
             raise MaceError(*UPLOAD_NOT_FOUND)
+        if not ticket["owner"] and self._live_client(ticket["client_id"]) is None:
+            self.uploads.drop(token)
+            raise MaceError("AUTH_REQUIRED", "The connection that made this link was revoked.", 401)
+
+    def _live_client(self, client_id):
+        with self.store.sql() as db:
+            return db.execute(
+                "SELECT * FROM clients WHERE id=? AND revoked=0 AND (expires IS NULL OR expires>?)",
+                (client_id, time.time()),
+            ).fetchone()
 
     def redeem_upload(self, token, data):
         """Queue a file sent to a one-time link, as the connection that asked for the link."""
@@ -357,11 +384,7 @@ class Service:
             principal = OWNER
         else:
             # The connection as it is now: a revoked one, or one that lost ingest, is refused.
-            with self.store.sql() as db:
-                row = db.execute(
-                    "SELECT * FROM clients WHERE id=? AND revoked=0 AND (expires IS NULL OR expires>?)",
-                    (ticket["client_id"], time.time()),
-                ).fetchone()
+            row = self._live_client(ticket["client_id"])
             if not row:
                 raise MaceError("AUTH_REQUIRED", "The connection that made this link was revoked.", 401)
             principal = principal_of(row)

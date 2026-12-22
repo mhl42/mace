@@ -1070,9 +1070,14 @@ def create_app(
         # project and file name, to use once. No browser session or bearer token is needed.
         # Without a good link, answer before any of the body is read. The link is spent below.
         service.check_upload(token)
-        data = await request.body()
-        if not data:
-            raise MaceError("VALIDATION_ERROR", "Send the file's bytes as the request body.")
+        try:
+            data = await request.body()
+            if not data:
+                raise MaceError("VALIDATION_ERROR", "Send the file's bytes as the request body.")
+        except BaseException:
+            # The file did not arrive: the link can be used again until it expires.
+            service.uploads.release(token)
+            raise
         return await asyncio.to_thread(service.redeem_upload, token, data)
 
     @app.get("/api/projects/{project_id}/jobs")
