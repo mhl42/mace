@@ -34,6 +34,7 @@ MAX_CROSS_OFFSET = 1000
 MAX_PAIRS = 120
 PAIRS_PER_CALL = 8
 PAGE_TEXT = 4000  # Characters of each page's text that the model sees for a pair.
+CONFLICT_TEXT = 2 * PAGE_TEXT  # And for the conflicts of a topic.
 MAX_PAGES_PER_PROJECT = 2000
 RUNS_KEPT = 20
 RELATIONS = ("same_topic", "part_of", "depends_on", "refines", "contradicts", "unrelated")
@@ -484,9 +485,23 @@ class Workspace:
             + len(calls) * token_count(CONFLICT_INSTRUCTIONS),
         }
 
+    def _room(self, instructions):
+        """Bytes of content that one model call takes beside its instructions; None without a known budget."""
+        credentials = getattr(self.provider, "credentials", None)
+        if credentials is None:
+            return None
+        return credentials.settings(raw=True)["input_budget"] - token_count(instructions)
+
     @staticmethod
-    def _batches(pairs):
+    def _content(payload):
+        """A call's content as it is sent, and as it counts against the input budget."""
+        return json.dumps(payload, ensure_ascii=False)
+
+    def _batches(self, pairs):
         """Batches of candidate pairs, one model call each; a call judges pairs of one pair of projects.
+
+        A call holds as many pairs as fit the input budget, at most PAIRS_PER_CALL. A pair that does not
+        fit a call of its own is judged on less of each page's text.
 
         Whatever the model writes for a pair (topic, reason) comes from a call that saw only the two
         projects of that pair, so it never carries text of a third project to a connection scoped to two.
@@ -494,15 +509,40 @@ class Workspace:
         groups = {}
         for pair in pairs:
             groups.setdefault(frozenset((pair["a"]["project"], pair["b"]["project"])), []).append(pair)
+        room = self._room(CONNECT_INSTRUCTIONS)
         batches, n = [], 0
         for group in groups.values():
-            for start in range(0, len(group), PAIRS_PER_CALL):
-                batch = {}
-                for pair in group[start : start + PAIRS_PER_CALL]:
-                    n += 1
-                    batch[f"P{n}"] = pair
-                batches.append(batch)
+            batch = {}
+            for pair in group:
+                n += 1
+                key = f"P{n}"
+                if batch and (
+                    len(batch) >= PAIRS_PER_CALL
+                    or not self._fits(self._pairs_payload({**batch, key: pair}), room)
+                ):
+                    batches.append(batch)
+                    batch = {}
+                if not batch:
+                    pair = self._shortened(key, pair, room)
+                batch[key] = pair
+            batches.append(batch)
         return batches
+
+    def _fits(self, payload, room):
+        return room is None or token_count(self._content(payload)) <= room
+
+    def _shortened(self, key, pair, room):
+        """The pair with as much of each page's text as fits one call. When even no text would fit, the
+        pair stays whole, and the call is refused with the reason."""
+        chars = PAGE_TEXT
+        while chars:
+            if self._fits(self._pairs_payload({key: {**pair, "chars": chars}}), room):
+                return {**pair, "chars": chars}
+            chars = chars * 3 // 4
+        return pair
+
+    def _pairs_payload(self, batch):
+        return {"pairs": [self._pair_payload(k, p) for k, p in batch.items()]}
 
     def _pair_payload(self, key, pair):
         def side(page):
@@ -510,7 +550,7 @@ class Workspace:
                 "project": _label(self.store, page["project"]),
                 "title": page["title"],
                 "summary": page["summary"],
-                "text": page["body"][:PAGE_TEXT],
+                "text": page["body"][: pair.get("chars", PAGE_TEXT)],
             }
 
         return {"pair": key, "a": side(pair["a"]), "b": side(pair["b"])}
@@ -603,9 +643,7 @@ class Workspace:
             pairs = await blocking(self.candidates)
             run["stats"] = {"pairs": len(pairs), "proposed": 0, "unrelated": 0, "conflicts": 0, "topics": 0}
             for batch in self._batches(pairs):
-                content = json.dumps(
-                    {"pairs": [self._pair_payload(k, p) for k, p in batch.items()]}, ensure_ascii=False
-                )
+                content = self._content(self._pairs_payload(batch))
                 found, usage = await self.provider.structured(
                     content, CONNECT_INSTRUCTIONS, ConnectionJudgments
                 )
@@ -1029,33 +1067,62 @@ class Workspace:
                 shown = [(p, g, r) for p, g, r in pages if p["project_id"] in (first, second)]
                 if len({p["project_id"] for p, _, _ in shown}) < 2:
                     continue
-                keyed = {}
-                payload = {"topic": name, "pages": []}
-                for i, (project, page, row) in enumerate(shown, 1):
-                    key = f"T{i}"
-                    meta = json.loads(row["metadata"], parse_constant=str)
-                    text = row["body"][: PAGE_TEXT * 2]
-                    keyed[key] = (project["project_id"], page["concept_id"], page["title"], text)
-                    payload["pages"].append(
-                        {
-                            "key": key,
-                            "project": project["project_name"],
-                            "title": page["title"],
-                            "text": text,
-                            "sources": [
-                                {
-                                    "id": s.get("id"),
-                                    "title": s.get("title"),
-                                    "captured_at": s.get("captured_at"),
-                                }
-                                for s in meta.get("sources", [])
-                                if isinstance(s, dict)
-                            ][:20],
-                        }
-                    )
-                calls.append({"key": topic["key"], "topic": name, "keyed": keyed, "payload": payload})
+                calls += [{"key": topic["key"], **call} for call in self._conflict_calls(name, shown)]
             topics.append({**topic, "fingerprint": fingerprint, "calls": calls})
         return topics
+
+    def _conflict_calls(self, name, shown):
+        """The model calls that compare the pages of two projects under one topic, each in the input budget.
+
+        One call when they fit. Otherwise half of each page's text (what a pair is judged on), then the
+        side with more pages split over two calls, so that every page still meets every page of the other
+        project. Two pages alone are cut further until they fit.
+        """
+        room = self._room(CONFLICT_INSTRUCTIONS)
+        for chars in (CONFLICT_TEXT, PAGE_TEXT):
+            call = self._conflict_call(name, shown, chars)
+            if self._fits(call["payload"], room):
+                return [call]
+        sides = {}
+        for entry in shown:
+            sides.setdefault(entry[0]["project_id"], []).append(entry)
+        less, more = sorted(sides.values(), key=len)
+        if len(more) > 1:
+            half = len(more) // 2
+            return [
+                call
+                for part in (more[:half], more[half:])
+                for call in self._conflict_calls(name, [e for e in shown if e in less or e in part])
+            ]
+        while chars := chars * 3 // 4:
+            shorter = self._conflict_call(name, shown, chars)
+            if self._fits(shorter["payload"], room):
+                return [shorter]
+        return [call]  # Refused by the provider, with the reason.
+
+    @staticmethod
+    def _conflict_call(name, shown, chars):
+        keyed = {}
+        payload = {"topic": name, "pages": []}
+        for i, (project, page, row) in enumerate(shown, 1):
+            key = f"T{i}"
+            meta = json.loads(row["metadata"], parse_constant=str)
+            text = row["body"][:chars]
+            keyed[key] = (project["project_id"], page["concept_id"], page["title"], text)
+            payload["pages"].append(
+                {
+                    "key": key,
+                    "project": project["project_name"],
+                    "title": page["title"],
+                    "text": text,
+                    "sources": [
+                        {"id": s.get("id"), "title": s.get("title"), "captured_at": s.get("captured_at")}
+                        for s in meta.get("sources", [])
+                        if isinstance(s, dict)
+                    ][:20],
+                }
+            )
+        return {"topic": name, "keyed": keyed, "payload": payload}
 
     async def _check_conflicts(self, run):
         blocking = asyncio.to_thread
@@ -1064,7 +1131,7 @@ class Workspace:
         for topic in topics:
             for call in topic["calls"]:
                 found, usage = await self.provider.structured(
-                    json.dumps(call["payload"], ensure_ascii=False), CONFLICT_INSTRUCTIONS, ConflictReport
+                    self._content(call["payload"]), CONFLICT_INSTRUCTIONS, ConflictReport
                 )
                 self._count(run, usage)
                 run["stats"]["conflicts"] += await blocking(

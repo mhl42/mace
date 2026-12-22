@@ -1,10 +1,14 @@
 """Find connections: candidates without a model, judged pairs, review, topics, and visibility."""
 
+import json
+
 import pytest
 from test_scopes import agent, refused
 from workspace_fakes import WorkspaceProvider
 
 from mace.auth import OWNER
+from mace.budgets import model_limits
+from mace.provider import check_budget
 from mace.workspace import Workspace, add_see_also
 
 
@@ -181,3 +185,82 @@ def test_a_failed_connection_run_waits_in_the_bell_until_the_next_one(client, se
     assert workspace.owner_summary()["failed"]["error"] == "The model was unavailable."
     workspace.start()
     assert workspace.owner_summary()["failed"] is None
+
+
+class Credentials:
+    def __init__(self, budget):
+        self.budget = budget
+
+    def settings(self, raw=False):
+        return {"provider": "local", "model": "m", "api_key": "", "input_budget": self.budget}
+
+
+class Budgeted(WorkspaceProvider):
+    """Refuses a call over its input budget, as every real provider does; keeps what each call held."""
+
+    def __init__(self, budget):
+        super().__init__()
+        self.credentials, self.sent = Credentials(budget), []
+
+    async def structured(self, content, instructions, schema):
+        check_budget(self.credentials.settings(), content, instructions)
+        self.sent.append((schema.__name__, json.loads(content)))
+        return await super().structured(content, instructions, schema)
+
+
+def twins(client, workspace, ids, count, filler):
+    """`count` pages in North and as many in South; pages of one number share a title."""
+    for name in ("North", "South"):
+        for n in range(count):
+            body = f"Fact {n} of {name}.\n\nRate: {10 + n}{name[0]}\n\n{filler}"
+            workspace.store.write_page(
+                ids[name], f"concepts/twin{n}", page(f"Twin {n}", body), None, create=True
+            )
+
+
+@pytest.mark.parametrize("filler", ["plain words " * 400, "\u4e2d\u6587 " * 2000, '"\\ ' * 2000])
+async def test_a_run_keeps_every_call_within_the_input_budget(client, setup, filler):
+    ids, workspace = setup
+    twins(client, workspace, ids, 5, filler)
+    # The default budget of the local provider.
+    provider = workspace._provider = Budgeted(model_limits("local", "m").automatic_input(8_192))
+    estimate = workspace.estimate()
+    run = await workspace.run(workspace.start()["id"])
+    assert run["state"] == "completed", run
+    assert estimate["calls"] == len(provider.sent) > 1
+    judged = [p["pair"] for name, sent in provider.sent for p in sent["pairs"]]
+    assert len(judged) == len(set(judged)) == estimate["pairs"] >= 6
+    assert all(s["text"] for _, sent in provider.sent for p in sent["pairs"] for s in (p["a"], p["b"]))
+
+
+async def test_a_large_topic_is_compared_in_calls_that_together_see_every_pair(client, setup):
+    ids, workspace = setup
+    twins(client, workspace, ids, 4, "plain words " * 700)
+    await workspace.run(workspace.start()["id"])
+    # The owner accepts the twins under one topic.
+    with workspace.store.sql() as db:
+        db.execute("UPDATE connections SET status='accepted',topic='Twins' WHERE a_page LIKE '%twin%'")
+        db.execute("UPDATE connections SET status='rejected' WHERE a_page NOT LIKE '%twin%'")
+    [topic] = workspace._conflict_topics()
+    assert len(topic["calls"]) == 1  # Without a known budget: as before.
+    provider = workspace._provider = Budgeted(model_limits("local", "m").automatic_input(8_192))
+    [topic] = workspace._conflict_topics()
+    assert len(topic["calls"]) > 1
+    met = set()
+    for call in topic["calls"]:
+        titles = {}
+        for shown in call["payload"]["pages"]:
+            titles.setdefault(shown["project"], []).append(shown["title"])
+        met |= {(a, b) for a in titles["North"] for b in titles["South"]}
+    assert len(met) == 16
+    run = await workspace.run(workspace.start()["id"])
+    assert run["state"] == "completed", run
+    assert [name for name, _ in provider.sent].count("ConflictReport") == len(topic["calls"])
+    assert run["stats"]["conflicts"] == 16
+
+
+async def test_a_budget_that_no_pair_fits_fails_with_the_reason(client, setup):
+    _, workspace = setup
+    workspace._provider = Budgeted(600)
+    run = await workspace.run(workspace.start()["id"])
+    assert run["state"] == "failed" and "input budget" in run["error"]

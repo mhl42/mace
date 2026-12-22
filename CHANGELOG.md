@@ -4,6 +4,13 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+### Fixed
+
+- Reorganise in parts no longer fails, after its model calls, when the parts together change more than 50 pages.
+- Find connections keeps every model call within the input budget. With the local provider's default budget, a run failed.
+- The upkeep schedule goes on after this computer's clock was wrong and far ahead. It stayed silent until that date.
+- A page path too long for macOS is refused with a clear message on Python 3.11 to 3.13 too, not an internal error.
+
 ## [0.5.2] - 2026-12-22
 
 ### Security

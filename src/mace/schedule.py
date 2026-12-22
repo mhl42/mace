@@ -181,6 +181,31 @@ class Schedule:
 
     # Running
 
+    def _unstick(self):
+        """Forget times that this computer's clock recorded while it was wrong and far ahead.
+
+        A claimed slot lies in the past, and `since` is the moment of a change, so with a right clock
+        neither is ever later than the next slot. One that is would block every slot until its date,
+        maybe years away. The latest slot counts as done: a corrected clock starts no run by itself.
+        """
+        with self._state_lock:
+            state = self._load()
+            moment = self.clock()
+            upcoming = next_slot(state, moment).strftime(SLOT_FORMAT)
+            ahead = [k for k in ("since", "last_slot") if state[k] and state[k] > upcoming]
+            if not ahead:
+                return
+            log.warning("The clock was set back: the schedule goes on from the next time, %s", upcoming)
+            latest = previous_slot(state, moment).strftime(SLOT_FORMAT)
+            with self.store.sql() as db:
+                for key in ahead:
+                    # Only the value read above: another process may have claimed a slot meanwhile.
+                    db.execute(
+                        f"UPDATE schedule SET data=json_set(data,'$.{key}',?) "
+                        f"WHERE id=1 AND json_extract(data,'$.{key}')=?",
+                        (latest, state[key]),
+                    )
+
     def due(self):
         """The scheduled slot that should run now, or None."""
         state = self._load()
@@ -206,6 +231,7 @@ class Schedule:
 
     def tick(self):
         """Run the schedule if a slot is due. After downtime, the missed slots run once, not each."""
+        self._unstick()
         slot = self.due()
         if slot is None or not self._claim(slot):
             return None
