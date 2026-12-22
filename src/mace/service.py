@@ -420,7 +420,7 @@ class Service:
                 revision=page["revision"],
             )
         operations = [op if isinstance(op, dict) else op.model_dump() for op in args["operations"]]
-        markdown, stats = patch.apply(page["markdown"], operations)
+        markdown = patch.apply(page["markdown"], operations)
         write = {
             "project_id": project_id,
             "concept_id": concept_id,
@@ -431,7 +431,8 @@ class Service:
             result = self._agent_write("update_page", principal, write)
         else:
             result = self.store.write_page(actor=principal.label, create=False, **write)
-        return {**result, "patch": stats}
+        # Counted last: a call that the write refuses has not paid for the comparison.
+        return {**result, "patch": patch.changes(page["markdown"], markdown)}
 
     def _agent_write(self, name, principal, args):
         """An agent's page write: a proposal for the owner's review, unless the owner lets this
