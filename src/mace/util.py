@@ -191,6 +191,10 @@ def page_link(concept_id: str):
     )
 
 
+# File names that MACE writes in folders of a bundle (the generated indexes and the log), in any case.
+GENERATED_NAMES = ("index.md", "log.md")
+
+
 def check_layout(root: Path, changes):
     """Refuse a change set that the filesystem cannot hold. Call before the commit point.
 
@@ -201,6 +205,11 @@ def check_layout(root: Path, changes):
     for rel in changes:
         names = rel.split("/")
         parents = ["/".join(names[:i]) for i in range(1, len(names))]
+        if any(name.casefold() in GENERATED_NAMES for name in names[:-1]):
+            raise MaceError(
+                "VALIDATION_ERROR",
+                f"{rel}: a folder cannot be named index.md or log.md; MACE writes files of these names.",
+            )
         try:
             fits = all(len(name.encode()) <= NAME_BYTES for name in names)
             # A file that is already there shows that this filesystem holds its path.
@@ -214,7 +223,7 @@ def check_layout(root: Path, changes):
         ):
             raise MaceError(
                 "VALIDATION_ERROR",
-                "A path is too long, or it collides with a file or a folder of this project.",
+                f"{rel}: the path is too long, or it collides with a file or a folder of this project.",
             )
 
 
