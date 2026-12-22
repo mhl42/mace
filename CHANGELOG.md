@@ -13,6 +13,7 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 ### Fixed
 
 - Reorganise in parts no longer fails, after its model calls, when the parts together change more than 50 pages.
+- Find connections keeps every model call within the input budget. With the local provider's default budget, a run failed.
 
 ## [0.5.1] - 2026-12-22
 
