@@ -10,6 +10,9 @@ import yaml
 from .errors import MaceError
 
 MAX_PAGE_BYTES = 2 * 1024 * 1024
+# Levels of mappings and lists in frontmatter, the top mapping included. The YAML writer and the
+# JSON encoder recurse: a page nested a few hundred levels deep could be read but not rendered again.
+MAX_FRONTMATTER_DEPTH = 32
 # The destination and the optional title of an inline link, from the "](" after its text.
 DESTINATION = re.compile(r"\]\(([^\s)]+)(?:\s+[^)]*)?\)")
 
@@ -46,6 +49,37 @@ def check_new_concept_id(concept_id):
         )
 
 
+def depth(value):
+    """How many levels of mappings and lists `value` has: a flat mapping has 1. Without recursion."""
+    deepest, pending = 0, [(value, 1)]
+    while pending:
+        item, level = pending.pop()
+        if isinstance(item, dict):
+            children = item.values()
+        elif isinstance(item, (list, tuple)):
+            children = item
+        else:
+            continue
+        deepest = max(deepest, level)
+        if deepest > MAX_FRONTMATTER_DEPTH:
+            break
+        pending.extend((child, level + 1) for child in children)
+    return deepest
+
+
+def json_depth(text):
+    """The nesting of a JSON text, counted without decoding it: strings are skipped."""
+    deepest = level = 0
+    for token in re.finditer(r'"(?:[^"\\]|\\.)*"|[\[{]|[\]}]', text):
+        mark = token.group()
+        if mark in ("[", "{"):
+            level += 1
+            deepest = max(deepest, level)
+        elif mark in ("]", "}"):
+            level -= 1
+    return deepest
+
+
 def parse(markdown: str, path: str, stored: bool = False):
     # ``stored`` is for the page that a write replaces. An earlier version accepted NaN and
     # infinity. The state of such a page, its protection and its verification, must stay
@@ -70,6 +104,13 @@ def parse(markdown: str, path: str, stored: bool = False):
             raise MaceError("VALIDATION_ERROR", "Invalid YAML frontmatter (aliases unsupported).") from None
         if not isinstance(meta, dict) or any(not isinstance(k, str) for k in meta):
             raise MaceError("VALIDATION_ERROR", "Frontmatter must be a string-keyed mapping.")
+        # A stored page deeper than the limit (from before it) is still read for its protection, so
+        # that the owner can replace it.
+        if not stored and depth(meta) > MAX_FRONTMATTER_DEPTH:
+            raise MaceError(
+                "VALIDATION_ERROR",
+                f"Frontmatter may nest at most {MAX_FRONTMATTER_DEPTH} levels of lists and mappings.",
+            )
         body = parts[2].lstrip("\r\n")
     if not reserved(path) and (not isinstance(meta.get("type"), str) or not meta["type"].strip()):
         raise MaceError("VALIDATION_ERROR", "Concept frontmatter requires a non-empty type.")

@@ -56,6 +56,17 @@ spans projects; `get_graph` counts 3, or 5 with depth above 1; `get_workspace_gr
 one per 1,000 nodes; `search` across projects counts 2. A refused call says how many seconds to
 wait (`retry_after`).
 
+## Pages
+
+| Limit | Value |
+| --- | --- |
+| One page | 2 MiB |
+| Frontmatter nesting | 32 levels of mappings and lists, the top mapping included |
+
+A write, an agent's proposal or an import with a deeper page gets `VALIDATION_ERROR`; an import
+names the page. A page stored before this limit, or written on disk, gets a file diagnostic in the
+project, like other pages that fail validation, and moves skip it until it is repaired.
+
 ## Reads
 
 | Limit | Value |

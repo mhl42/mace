@@ -135,6 +135,7 @@ Application documentation, prompts, and temporary Markdown stay outside `wiki/`.
 - Keep content-derived metadata in the Markdown itself. Optional `mace` extension metadata holds stable page/source IDs, the model used, source hashes, and whether a page is protected from automatic edits.
 - Generate index entries from page titles and descriptions. Keep the change log newest first, grouped under `YYYY-MM-DD` dates, with affected page links and actor attribution.
 - Declare `okf_version: "0.2"` in the root index's frontmatter. Nested indexes and logs have no frontmatter; ordinary reference and concept pages have a non-empty string `type`. Read a single `verified` mapping as a one-element list, as required by the pinned format.
+- Frontmatter nests at most 32 levels of mappings and lists, the top mapping included. Writes, agent proposals and imports refuse a deeper page with `VALIDATION_ERROR` (an import names the page). A stored page beyond the limit, from before it or written on disk, gets a diagnostic at the next start and is skipped by moves and other whole-project passes until repaired.
 - Structural validation does not establish factual correctness. Do not add a `verified` claim merely because YAML, links, or citations passed validation. Surface trust, freshness, and lifecycle metadata when present.
 - When content changes, remove MACE-issued verification of the old revision unless explicitly renewed. Preserve imported metadata and flag verification predating a content change.
 

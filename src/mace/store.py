@@ -223,6 +223,7 @@ class Store:
         self._locks = {}
         self._unavailable = set()
         self._file_stats = {}
+        self._revalidated = set()  # Projects whose indexed pages were validated again since start.
         self._registry_lock = threading.RLock()
         self._db_lock = threading.RLock()
         self.db = sqlite3.connect(self.root / "state.sqlite", check_same_thread=False)
@@ -870,12 +871,20 @@ class Store:
                 stat = path.stat()
                 signature = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
                 cache_key = (project_id, rel)
-                if old is not None and self._file_stats.get(cache_key) == signature:
+                # A page indexed before a validation rule existed is validated again once.
+                outdated = (
+                    old is not None
+                    and project_id not in self._revalidated
+                    and old["diagnostic"] is None
+                    and okf.json_depth(old["metadata"]) > okf.MAX_FRONTMATTER_DEPTH
+                )
+                if old is not None and self._file_stats.get(cache_key) == signature and not outdated:
                     continue
                 data = path.read_bytes()
                 self._file_stats[cache_key] = signature
-                if old is None or old["revision"] != digest(data):
+                if old is None or old["revision"] != digest(data) or outdated:
                     changes["wiki/" + rel] = data
+            self._revalidated.add(project_id)
             for cid in previous:
                 self._file_stats.pop((project_id, cid + ".md"), None)
                 changes["wiki/" + cid + ".md"] = None
