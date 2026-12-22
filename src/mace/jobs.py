@@ -2384,12 +2384,13 @@ class Jobs:
         for cid, md in chosen.items():
             meta, body = okf.parse(md, cid + ".md")
             current = self._current(project_id, cid)
-            was = current["protected"] if current else False
-            if current is None:
-                # A page under a new ID takes the place of the pages retired into it, as a moved page
-                # does: it is protected when one of them was, so accepting a move lifts no protection.
-                replaced = [old for old, into in chosen_retired.items() if into == cid]
-                was = any((page := self._current(project_id, old)) and page["protected"] for old in replaced)
+            was = bool(current and current["protected"])
+            # A page takes the place of the pages retired into it, as a moved or merged page does: it
+            # is protected when one of them was, so accepting a move or a merge lifts no protection.
+            replaced = [old for old, into in chosen_retired.items() if into == cid]
+            was = was or any(
+                (page := self._current(project_id, old)) and page["protected"] for old in replaced
+            )
             meta.setdefault("mace", {})["protected"] = was or _owner_edited(md, proposed[cid], cid + ".md")
             body = okf.redirect(cid, body, redirects)
             if cid in verify:

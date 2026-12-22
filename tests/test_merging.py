@@ -133,6 +133,7 @@ async def test_unsafe_merges_are_refused(store, wiki, retired, sids, message):
     [
         ("concepts/alpha", (), False),
         ("concepts/alpha", ("concepts/alpha",), True),
+        ("concepts/alpha", ("concepts/beta",), True),
         ("concepts/topic/alpha", (), False),
         ("concepts/topic/alpha", ("concepts/beta",), True),
     ],
@@ -147,8 +148,8 @@ async def test_protection_of_the_kept_page_after_an_accepted_merge(store, wiki, 
             proposal["pages"][0]["concept_id"] = kept
             return proposal, usage
 
-    # The kept page is alpha, which keeps the state it had, or a page under a new ID that takes the
-    # place of alpha and beta: it is protected when one of them was.
+    # The kept page is alpha, or a page under a new ID, and takes the place of the pages merged into
+    # it: it is protected when it or one of them was.
     merged_pages = [cid for cid in ("concepts/alpha", "concepts/beta") if cid != kept]
     retire = [{"concept_id": cid, "merged_into": kept, "reason": "Same topic."} for cid in merged_pages]
     jobs = Jobs(store, Provider(retire))
