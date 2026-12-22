@@ -67,6 +67,8 @@ def safe_path(root: Path, relative: str):
         or "\\" in relative
         or "\x00" in relative
         or any(x in {"", ".", ".."} for x in relative.split("/"))
+        # No file system holds a name of more than 255 bytes: such a path names no file.
+        or any(len(x.encode("utf-8", "surrogatepass")) > 255 for x in relative.split("/"))
     ):
         raise MaceError("VALIDATION_ERROR", "Invalid relative path.")
     target = root
