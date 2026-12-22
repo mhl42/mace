@@ -21,7 +21,7 @@ from .errors import MaceError
 from .jobs import _check_model, _norm, _using
 from .provider import with_guidance
 from .store import SNAPSHOT_KIND, knowledge_page, query_words, topic_folder
-from .util import atomic_write, digest, dumps, now, token_count
+from .util import atomic_write, digest, dumps, link_text, now, token_count
 
 KIND = "find_evidence"
 TITLE = "Find evidence · {name}"
@@ -586,7 +586,9 @@ def build(store, project_id, planned, findings):
         definitions = {}
         for sid in dict.fromkeys(s for _, _, s in paragraphs):
             _, title, resource = library.captures[library.by_source[sid]]
-            definitions[sid] = f"[{title}]({resource})"
+            # The title is a file name, or what an agent passed to ingest_text. Without brackets
+            # it cannot close the link and open one of its own.
+            definitions[sid] = f"[{link_text(title)}]({resource})"
             if sid not in known:
                 sources.append({"id": sid, "resource": resource, "title": title})
         new_body = cite(body, paragraphs, definitions)

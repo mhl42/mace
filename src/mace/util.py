@@ -153,8 +153,11 @@ def one_line(text: str):
 
 def link_text(text: str):
     """Text that stands inside or beside a generated link: one line, and no brackets, so that
-    it cannot open or close a link of its own."""
-    return one_line(text.replace("[", "").replace("]", ""))
+    it cannot open or close a link of its own. A "<" is escaped, so that it cannot start an
+    autolink such as <https://example.com>, and so is a backslash, so that the text cannot
+    cancel that escape or escape the bracket that closes the link. Rendered, the escapes do
+    not show."""
+    return one_line(text.replace("[", "").replace("]", "").replace("\\", "\\\\").replace("<", "\\<"))
 
 
 def page_link(concept_id: str):
