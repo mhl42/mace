@@ -359,3 +359,53 @@ def test_finding_connections_is_an_option_that_skips_unchanged_projects(upkeep):
     other = client.post("/api/projects", json={"name": "Apart"}).json()["id"]
     write(client, other, "concepts/x", "X.")
     assert client.post("/api/settings/schedule/run").json()["run"]["connections"]["reason"] == "unchanged"
+
+
+@pytest.mark.parametrize("frequency", ["daily", "weekly", "monthly"])
+def test_a_clock_that_was_far_ahead_does_not_stop_the_schedule_for_good(upkeep, frequency):
+    client, app, clock = upkeep
+    schedule = app.state.schedule
+    pid = project(client)
+    write(client, pid, "concepts/a/one", "One.")
+    save(client, enabled=True, frequency=frequency, weekday=0, day=1, time="03:00")
+    # One tick while the clock says 2031 claims a slot of that year.
+    clock.moment = datetime(2031, 3, 1, 9, 0)
+    assert schedule.tick()["slot"].startswith("2031-")
+    settle(app, pid)
+    write(client, pid, "concepts/a/two", "Two.")
+    # Set right, the clock starts nothing by itself; the next time runs, once.
+    clock.moment = datetime(2026, 12, 8, 10, 0)
+    assert schedule.tick() is None
+    upcoming = {"daily": (2026, 12, 9), "weekly": (2026, 12, 14), "monthly": (2027, 1, 1)}[frequency]
+    clock.moment = datetime(*upcoming, 3, 0)
+    run = schedule.tick()
+    assert run["slot"] == clock.moment.strftime("%Y-%m-%dT%H:%M")
+    assert outcomes(run) == {"Engine": ("started", None)}
+    assert schedule.tick() is None
+
+
+def test_a_schedule_turned_on_while_the_clock_was_ahead_still_runs(upkeep):
+    client, app, clock = upkeep
+    pid = project(client)
+    write(client, pid, "concepts/a/one", "One.")
+    clock.moment = datetime(2031, 3, 1, 9, 0)
+    save(client, enabled=True, frequency="daily", time="03:00")
+    clock.moment = datetime(2026, 12, 8, 10, 0)
+    assert app.state.schedule.tick() is None
+    clock.moment = datetime(2026, 12, 9, 3, 0)
+    assert app.state.schedule.tick()["slot"] == "2026-12-09T03:00"
+
+
+def test_a_clock_set_back_an_hour_does_not_repeat_a_slot(upkeep):
+    client, app, clock = upkeep
+    pid = project(client)
+    write(client, pid, "concepts/a/one", "One.")
+    save(client, enabled=True, frequency="daily", time="02:30")
+    clock.moment = datetime(2026, 12, 8, 2, 59)
+    assert app.state.schedule.tick()["slot"] == "2026-12-08T02:30"
+    settle(app, pid)
+    write(client, pid, "concepts/a/two", "Two.")
+    # As when daylight saving time ends: 02:30 comes a second time.
+    for minute in (0, 30, 59):
+        clock.moment = datetime(2026, 12, 8, 2, minute)
+        assert app.state.schedule.tick() is None
