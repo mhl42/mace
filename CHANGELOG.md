@@ -4,6 +4,12 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+### Security
+
+- A connection that may publish directly can no longer mark an existing page draft without review: draft takes a page out of search and context.
+- Notes that Find connections adds to a page (a correction, "possibly outdated", a scoped difference) link the other page as See also does, without naming its project, so connections scoped to the page's project do not learn it.
+- Page titles and claims in those notes and in See also links can no longer start a link or an autolink.
+
 ## [0.5.1] - 2026-12-22
 
 ### Security

@@ -169,6 +169,40 @@ def test_stale_agent_proposals_cannot_be_accepted(setup):
     assert retry.status_code == 400 and "agent" in retry.json()["error"]["message"]
 
 
+def test_a_direct_publisher_marking_a_page_draft_waits_for_review(setup):  # noqa: F811
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"], direct_publish=True)
+    created = service.call(
+        "create_page", agent, project_id=project, concept_id="concepts/refunds", markdown=page()
+    )
+    assert created["state"] == "published"
+    draft = page().replace("type: Concept", "type: Concept\nstatus: draft")
+    # Draft takes the page out of search and context: the owner decides.
+    hidden = service.call(
+        "update_page",
+        agent,
+        project_id=project,
+        concept_id="concepts/refunds",
+        markdown=draft,
+        expected_revision=created["revision"],
+    )
+    assert hidden["state"] == "needs_review"
+    current = service.call("read_page", OWNER, project_id=project, concept_id="concepts/refunds")
+    assert current["metadata"].get("status", "stable") != "draft"
+    # A new page may start as a draft, and other edits still publish directly.
+    new = service.call("create_page", agent, project_id=project, concept_id="concepts/plan", markdown=draft)
+    assert new["state"] == "published"
+    edited = service.call(
+        "update_page",
+        agent,
+        project_id=project,
+        concept_id="concepts/refunds",
+        markdown=page(body="Changed."),
+        expected_revision=current["revision"],
+    )
+    assert edited["state"] == "published"
+
+
 def test_direct_publishing_never_skips_review_of_protected_pages(setup):
     client, service, project = setup
     _, agent = connect(client, capabilities=["pages"], direct_publish=True)

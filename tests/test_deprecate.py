@@ -202,7 +202,8 @@ def test_an_agents_page_text_neither_sets_the_mark_nor_lifts_it(setup):  # noqa:
         assert published["state"] == "published" and "zebra" not in published["body"]
         assert published["status"] == "deprecated" and published["replaced_by"] == "concepts/process-v2"
         assert published["metadata"]["mace"]["deprecated"] == owners["metadata"]["mace"]["deprecated"]
-    # Marked current again by the owner, the page takes any other status from the agent as before.
+    # Marked current again by the owner, the page is the agent's to edit again. Marking it draft
+    # also takes it out of search and context, so that waits for the owner.
     back = mark(client, project, "concepts/process", published["revision"], deprecated=False)
     assert back.status_code == 200, back.text
     draft = service.call(
@@ -212,4 +213,5 @@ def test_an_agents_page_text_neither_sets_the_mark_nor_lifts_it(setup):  # noqa:
         expected_revision=back.json()["revision"],
         operations=[{"op": "set_front_matter", "front_matter": {"status": "draft"}}],
     )
-    assert draft["state"] == "published" and draft["status"] == "draft"
+    assert draft["state"] == "needs_review"
+    assert service.call("read_page", OWNER, **args)["status"] == "stable"
