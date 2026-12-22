@@ -48,7 +48,7 @@ Run staging checks before production.[^release-guide]
 ## Move, rename, retire or delete
 
 - `propose_page_move` with the new ID under `concepts/` and a `reason`. Links are redirected when the owner accepts.
-- `propose_page_deprecate` with a `reason`, and `replaced_by` when a current page replaces it, for a page that was superseded: an old decision, price list or process. Prefer it to deleting: the page and its history stay, and search and `get_context` point to the replacement instead.
+- `propose_page_deprecate` with a `reason`, and `replaced_by` when a current page replaces it, for a page that was superseded: an old decision, price list or process. Prefer it to deleting: the page and its history stay, and search and `get_context` point to the replacement instead. Page text cannot set `status: deprecated`: this tool is how a page is marked.
 - `propose_page_delete` with a `reason`, for a page that should never have existed. The owner sees which pages link to it.
 - All three always wait for review. To merge duplicates, `suggest_merges` asks MACE to find them and propose merges.
 

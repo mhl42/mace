@@ -31,7 +31,7 @@ from .provider import (
     payloads,
     with_guidance,
 )
-from .store import SNAPSHOT_KIND, knowledge_page, topic_folder
+from .store import SNAPSHOT_KIND, keep_system_metadata, knowledge_page, topic_folder
 from .util import atomic_write, digest, dumps, now, page_path, paginate, safe_path, token_count
 
 log = logging.getLogger("mace.jobs")
@@ -62,6 +62,7 @@ AGENT_HIDDEN = (
     "selection_usage",
     "fingerprint",
     "idempotency_key",
+    "mace_from_page",
 )
 IMPROVE_TITLE = "Reorganise {folder}"
 # A folder improved in parts is one job: its parts run one after another and are reviewed as one proposal.
@@ -724,7 +725,8 @@ class Jobs:
                 meta, body = self.store.page_text(
                     project_id, concept_id, markdown, principal.label, action == "create"
                 )
-                text = okf.normalize_page(okf.render(meta, body), rel)
+                written = self.store.page_markdown(concept_id, meta, body, principal.label)
+                text = okf.normalize_page(written, rel)
                 okf.parse(text, rel)
                 pages.append({"concept_id": concept_id, "markdown": text})
                 bases.setdefault(concept_id, None)
@@ -806,6 +808,8 @@ class Jobs:
                         **({"replaced_by": replaced_by} if action == "deprecate" else {}),
                         "reason": reason,
                     },
+                    # page_text took the page's `mace` and `generated`: review reads the text as stored.
+                    "mace_from_page": True,
                 }
                 self._save(job)
         return self.agent_view(self.get(project_id, job["id"], True))
@@ -840,14 +844,42 @@ class Jobs:
             detail={"action": (job.get("agent_change") or {}).get("action"), "pages": job.get("pages", [])},
         )
 
-    def _agent_pages(self, job):
-        """An agent proposal as review reads it: (pages, bases, {}, retired)."""
+    def _agent_pages(self, job, rebuild=True):
+        """An agent proposal as review reads it: (pages, bases, {}, retired).
+
+        `rebuild` is off to reject: that needs only the proposal's pages, not their text.
+        """
         proposal = job.get("proposal") or {}
+        action = (job.get("agent_change") or {}).get("action")
         pages, retired = {}, {}
         for item in proposal.get("pages", []):
             cid = _norm(item["concept_id"])
-            okf.parse(item["markdown"], cid + ".md")
+            meta, body = okf.parse(item["markdown"], cid + ".md")
             pages[cid] = item["markdown"]
+            if rebuild and action in ("create", "update") and not job.get("mace_from_page"):
+                # A proposal that an earlier version made can hold the agent's own keys below `mace`, or
+                # a `generated` of its own, which the review hides. Take both from the page, as page_text
+                # does now.
+                try:
+                    current = self._current(job["project_id"], cid) if action == "update" else None
+                    was = okf.parse(current["markdown"], cid + ".md", stored=True)[0] if current else {}
+                    fixed = keep_system_metadata(okf.parse(item["markdown"], cid + ".md")[0], was)
+                    if was.get("mace"):
+                        fixed["mace"] = dict(was["mace"])
+                    else:
+                        fixed.pop("mace", None)
+                    okf.expire_verification(fixed, was)
+                    was_protected = bool(was.get("mace", {}).get("protected", False))
+                    fixed.setdefault("mace", {})["protected"] = was_protected
+                    fixed["mace"]["asserted_metadata"] = True
+                    if fixed != meta:
+                        pages[cid] = okf.render(fixed, body)
+                except RecursionError:
+                    raise MaceError(
+                        "VALIDATION_ERROR",
+                        f"The frontmatter of {cid} is nested too deeply to write. Edit the page first, or "
+                        "reject this proposal.",
+                    ) from None
         for item in proposal.get("retired", []):
             retired[_norm(item["concept_id"])] = (
                 _norm(item["merged_into"]) if item.get("merged_into") else None
@@ -2055,17 +2087,18 @@ class Jobs:
         except (OSError, ValueError, KeyError):
             return None
 
-    def _validate(self, job, staged):
+    def _validate(self, job, staged, rebuild=True):
         """Check a proposal; returns (pages, bases, extra files, retired {concept_id: merged_into}).
 
-        `staged` holds the captures the proposal was built from, the job's own first.
+        `staged` holds the captures the proposal was built from, the job's own first. `rebuild` is for
+        an agent's proposal (see _agent_pages).
         """
         if job.get("kind") == "find_evidence":
             from . import evidence
 
             return evidence.validate(self, job)
         if job.get("kind") == AGENT_KIND:
-            return self._agent_pages(job)
+            return self._agent_pages(job, rebuild)
         try:
             # Proposals saved before merging existed have no retired list.
             proposal = Proposal.model_validate({"retired": [], **job["proposal"]}).model_dump()
@@ -2470,7 +2503,8 @@ class Jobs:
             job = self.get(project_id, job_id, True)
             if job["state"] != "needs_review":
                 raise MaceError("REVISION_CONFLICT", "Job is not awaiting review.", 409)
-            pages, _, extra, retired = self._validate(job, self._staged(job))
+            accepting = any(d.get("decision") == "accept" for d in decisions)
+            pages, _, extra, retired = self._validate(job, self._staged(job), rebuild=accepting)
             units = _units(pages, retired)
             done = job.get("decisions") or {}
             chosen = {}
@@ -2594,7 +2628,7 @@ class Jobs:
             job = self.get(project_id, job_id, True)
             if job["state"] != "needs_review":
                 raise MaceError("REVISION_CONFLICT", "Job is not awaiting review.", 409)
-            pages, _, extra, retired = self._validate(job, self._staged(job))
+            pages, _, extra, retired = self._validate(job, self._staged(job), rebuild=accept)
             done = job.get("decisions") or {}
             open_units = [unit for unit in _units(pages, retired) if unit not in done]
             if not accept:

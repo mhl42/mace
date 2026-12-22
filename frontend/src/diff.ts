@@ -122,8 +122,9 @@ export function withContext(
 }
 
 // MACE's own bookkeeping in the frontmatter (the `mace:` and `generated:` blocks) says nothing about
-// the knowledge, so the review hides it. Returns the 1-based line numbers to hide.
-const SYSTEM_KEYS = /^(mace|generated):/;
+// the knowledge, so the review hides it. Returns the 1-based line numbers to hide. The key is
+// exactly `mace` or `generated`: a key that only starts like one, such as `mace:x`, is shown.
+const SYSTEM_KEYS = /^(mace|generated):( |$)/;
 export function systemLines(markdown: string): Set<number> {
   const hidden = new Set<number>();
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
@@ -132,7 +133,9 @@ export function systemLines(markdown: string): Set<number> {
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i];
     if (line === "---") break;
-    if (/^\S/.test(line)) inside = SYSTEM_KEYS.test(line);
+    // YAML indents with spaces only. Any other first character starts a new top-level line, also
+    // one that JavaScript counts as white space, such as a no-break space at the start of a key.
+    if (/^[^ ]/.test(line)) inside = SYSTEM_KEYS.test(line);
     if (inside) hidden.add(i + 1);
   }
   return hidden;

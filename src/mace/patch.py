@@ -156,7 +156,7 @@ def _set_front_matter(markdown, values, operation):
             meta.pop(key, None)
         else:
             meta[key] = value
-    dumped = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).strip()
+    dumped = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).rstrip()
     if not body.startswith("\n"):
         body = "\n" + body
     return "---\n" + dumped + "\n---\n" + body
