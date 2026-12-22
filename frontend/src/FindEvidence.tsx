@@ -11,6 +11,8 @@ export type EvidenceEstimate = {
   searched: number;
   without_passages: number;
   too_large: string[];
+  capped?: boolean;
+  capped_paragraphs?: number;
   model_calls: number;
   input_bytes: number;
   approx_input_tokens: number;
@@ -108,6 +110,14 @@ export function EvidenceEstimateView({
                   ? "No source in this project shares its words, so nothing goes to the model: it will be listed as having no evidence."
                   : "No source in this project shares their words, so nothing goes to the model: they will be listed as having no evidence."
                 : `${plural(data.without_passages, "paragraph")} share${data.without_passages === 1 ? "s" : ""} no words with any source and will be listed as having no evidence, without a model call.`}
+            </p>
+          )}
+          {data.capped && (
+            <p className="muted small">
+              This estimate is partial:{" "}
+              {plural(data.capped_paragraphs ?? 0, "paragraph")} could only be
+              compared with part of the sources, so a better passage may be
+              missed.
             </p>
           )}
           {data.model_calls > 0 && (

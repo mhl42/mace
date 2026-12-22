@@ -102,6 +102,17 @@ them.
 | Owner's time to approve a request | 5 minutes |
 | Agent's time to collect an approved response | 60 seconds |
 
+## Find evidence
+
+| Limit | Value |
+| --- | --- |
+| Passages per paragraph | 3, from at most 8 sources |
+| Paragraph and source-block comparisons in one estimate or run | 2,000,000 |
+| Source blocks compared with a paragraph beyond that | 1,000, those holding its rarest words |
+
+A paragraph beyond the comparisons budget may miss a better passage. The estimate then says it is
+partial (`capped`, `capped_paragraphs`), and the run adds a warning.
+
 ## History and retention
 
 | Item | Kept |

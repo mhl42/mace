@@ -1,6 +1,7 @@
 """Find evidence: citations from the project's own sources for uncited paragraphs, never rewrites."""
 
 import json
+import threading
 
 import pytest
 from engine_fakes import Recorder, ingest, job_state, project
@@ -355,3 +356,83 @@ async def test_nothing_to_check_completes_without_a_call(paired):
     assert job["state"] == "completed" and provider.evidence_calls == []
     [result] = client.get(f"/api/projects/{pid}/evidence").json()["items"]
     assert result["outcome"] == "not_found" and result["concept_id"] == "concepts/ops/moon"
+
+
+async def adversarial(client, app, paragraphs, blocks):
+    """A page whose every paragraph shares two words with every block of a source."""
+    app.state.jobs.provider = Finder()
+    pid = project(client)
+    facts = "\n\n".join(f"alpha beta fact{n}." for n in range(blocks))
+    assert (await ingest(client, app, pid, "facts", facts))["state"] == "completed"
+    write(client, pid, "concepts/t/big", "\n\n".join(f"alpha beta item{n}." for n in range(paragraphs)))
+    write(client, pid, "concepts/t/other", "Other page.")
+    return pid
+
+
+async def test_the_estimate_bounds_its_comparisons_and_says_so(paired, monkeypatch):
+    # Every paragraph was compared with every source block: 2,000 paragraphs and 20,000 blocks took
+    # many seconds, under the project lock. Beyond a budget a paragraph is compared with candidate
+    # blocks only, and the estimate says it is partial.
+    client, app = paired
+    pid = await adversarial(client, app, 200, 2000)
+    monkeypatch.setattr(evidence, "COMPARISONS", 100_000)
+    estimate = client.post(f"/api/projects/{pid}/find-evidence", json={"scope": "all"}).json()
+    assert estimate["capped"] is True and estimate["capped_paragraphs"] == 150
+    assert "partial: 150 paragraphs" in estimate["note"]
+    # The bounded comparison still finds the passages that the full one would: ties go to the first blocks.
+    assert estimate["searched"] == 200 and estimate["without_passages"] == 1
+    monkeypatch.setattr(evidence, "COMPARISONS", 10**9)
+    full = client.post(f"/api/projects/{pid}/find-evidence", json={"scope": "all"}).json()
+    assert full["capped"] is False and full["capped_paragraphs"] == 0 and "partial" not in full["note"]
+    assert {k: v for k, v in full.items() if "capped" not in k and k != "note"} == {
+        k: v for k, v in estimate.items() if "capped" not in k and k != "note"
+    }
+
+
+async def test_the_comparison_runs_without_the_project_lock(paired, monkeypatch):
+    client, app = paired
+    pid = await adversarial(client, app, 3, 10)
+    store = app.state.jobs.store
+    passages = evidence.Library.passages
+    free = []
+
+    def try_lock():
+        lock = store.lock(pid)
+        free.append(lock.acquire(timeout=1))
+        if free[-1]:
+            lock.release()
+
+    def observed(self, text):
+        other = threading.Thread(target=try_lock)
+        other.start()
+        other.join()
+        return passages(self, text)
+
+    monkeypatch.setattr(evidence.Library, "passages", observed)
+    estimate = client.post(f"/api/projects/{pid}/find-evidence", json={"scope": "all"}).json()
+    assert estimate["searched"] == 3 and free and all(free)
+    free.clear()
+    _, job_id = run_job(client, pid, {"scope": "all"})
+    await app.state.jobs.run(pid, job_id)
+    assert free and all(free)
+
+
+async def test_a_capped_paragraph_is_compared_with_blocks_of_its_rarest_words(paired, monkeypatch):
+    client, app = paired
+    app.state.jobs.provider = Finder()
+    pid = project(client)
+    common = "\n\n".join(f"Staging releases note {n}." for n in range(50))
+    await ingest(client, app, pid, "notes", common + "\n\nStaging releases need the zebra checklist.")
+    library = evidence.Library(app.state.jobs.store, pid)
+    exact = library.passages("Staging releases follow the zebra checklist.")
+    assert exact[0]["text"] == "Staging releases need the zebra checklist." and library.capped == 0
+    monkeypatch.setattr(evidence, "COMPARISONS", 0)
+    monkeypatch.setattr(evidence, "CANDIDATE_BLOCKS", 3)
+    capped = evidence.Library(app.state.jobs.store, pid)
+    assert capped.passages("Staging releases follow the zebra checklist.")[0] == exact[0]
+    assert capped.capped == 1
+    # The run reports it too.
+    write(client, pid, "concepts/ops/zebra", "Staging releases follow the zebra checklist.")
+    _, job_id = run_job(client, pid, {"scope": "page", "concept_id": "concepts/ops/zebra"})
+    await app.state.jobs.run(pid, job_id)
+    assert any("rarest words" in w for w in job_state(client, pid, job_id)["warnings"])
