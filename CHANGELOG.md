@@ -4,6 +4,29 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-22
+
+### Security
+
+Fixes for advisory [GHSA-xgfh-cg95-5cr6](https://github.com/mhl42/mace/security/advisories/GHSA-xgfh-cg95-5cr6), reported by Mario Poneder. Upgrade from any earlier version.
+
+- An accepted move or merge no longer drops a page's protection.
+- Agents can no longer write MACE's own page bookkeeping or the out-of-date mark, which the review screen hid.
+- An upload link is checked, including whether its connection is still allowed, before the file is read.
+- Requests that could stall the service or a project for seconds to minutes are bounded or now run in linear time: evidence counts, partial page reads and `patch_page`, source URL checks, Find connections identifiers, the history diff and the Find evidence estimate.
+- The activity log bounds what it stores, and records tool calls that fail unexpectedly.
+- A connection scoped to some projects no longer learns about others through proposal titles, `recent_changes` cursors or Find connections conflicts. When a topic spans more than two projects, Find connections now makes one model call per pair of projects.
+- A token refreshed without the `mace:vault` scope can no longer use the vault tools.
+- Project names in the MCP instructions are single plain lines, labelled as data.
+- Imported bundles with folders named `index.md` or `log.md`, or frontmatter nested more than 32 levels, are refused.
+- A Reorganise part can no longer replace a page it was not shown.
+- Source titles in Find evidence footnotes can no longer add links.
+
+### Fixed
+
+- `recent_changes` compares an ISO time as an instant, and refuses a `since` that is neither a cursor nor a time (#76).
+- Cursors and revision numbers too large for SQLite are refused instead of failing (#77).
+
 ## [0.5.0] - 2026-12-21
 
 ### Added
@@ -135,7 +158,8 @@ The first published release. It includes 0.1.0, which was tagged but not publish
 - Synthesis budgets follow the selected model (#9).
 - CI, release and dependency rules (#10, #11).
 
-[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/mhl42/mace/releases/tag/v0.5.1
 [0.5.0]: https://github.com/mhl42/mace/releases/tag/v0.5.0
 [0.4.0]: https://github.com/mhl42/mace/releases/tag/v0.4.0
 [0.3.5]: https://github.com/mhl42/mace/releases/tag/v0.3.5

@@ -1,6 +1,6 @@
 {
   "name": "mace",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Teaches Codex when to look things up in your MACE knowledge base, how to add knowledge and how to propose page edits",
   "author": {
     "name": "Mostly Harmless",
