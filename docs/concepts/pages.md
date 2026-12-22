@@ -91,7 +91,7 @@ To mark a page out of date, choose **Mark as out of date** in the app and give a
 
 ## Protection
 
-A page you edit yourself is **protected**: synthesis can still propose changes to it, but only in Reviews, never directly. Accepting a proposal after changing it also protects the page. Accepting it unchanged, agent writes, and edits a connection publishes directly never set protection. You can return a page to automatic management at any time.
+A page you edit yourself is **protected**: synthesis can still propose changes to it, but only in Reviews, never directly. Accepting a proposal after changing it also protects the page. Accepting it unchanged, agent writes, and edits a connection publishes directly never set protection. A page that an accepted proposal moves keeps its protection, and a new page that pages are merged into is protected when one of them was. You can return a page to automatic management at any time.
 
 ## Verification
 

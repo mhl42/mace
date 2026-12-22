@@ -268,6 +268,56 @@ def test_move_and_delete_are_always_proposals(setup):
     assert moved["body"] == target["body"]
 
 
+def test_an_accepted_move_keeps_the_protection_the_page_had(setup):
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"], direct_publish=True)
+    for name in ("owned", "kept"):
+        service.call("create_page", OWNER, project_id=project, concept_id=f"concepts/{name}", markdown=page())
+    service.call(
+        "create_page",
+        agent,
+        project_id=project,
+        concept_id="concepts/free",
+        markdown=page(),
+        idempotency_key="a",
+    )
+    moved = {}
+    for name in ("owned", "kept", "free"):
+        move = service.call(
+            "propose_page_move",
+            agent,
+            project_id=project,
+            concept_id=f"concepts/{name}",
+            new_concept_id=f"concepts/area/{name}",
+            reason="Group by area.",
+        )
+        url = f"/api/projects/{project}/jobs/{move['id']}/review"
+        if name == "kept":
+            # Accepted page by page, like the whole proposal.
+            decision = {"concept_id": f"concepts/area/{name}", "decision": "accept"}
+            accepted = client.post(url + "/pages", json={"decisions": [decision]})
+        else:
+            accepted = client.post(url, json={"accept": True})
+        assert accepted.status_code == 200 and accepted.json()["state"] == "completed", accepted.text
+        moved[name] = service.call("read_page", OWNER, project_id=project, concept_id=f"concepts/area/{name}")
+    # A move changes no text: it neither lifts the owner's protection nor protects the agent's page.
+    assert moved["owned"]["protected"] is True and moved["kept"]["protected"] is True
+    assert moved["free"]["protected"] is False
+    # So the owner's text under its new ID still cannot be replaced without review.
+    for name, state in (("owned", "needs_review"), ("free", "published")):
+        update = service.call(
+            "update_page",
+            agent,
+            project_id=project,
+            concept_id=f"concepts/area/{name}",
+            markdown=page(body="Changed by the agent."),
+            expected_revision=moved[name]["revision"],
+        )
+        assert update["state"] == state
+    owned = service.call("read_page", OWNER, project_id=project, concept_id="concepts/area/owned")
+    assert owned["body"].strip() == "Body."
+
+
 def test_sources_of_new_agent_pages_must_be_stored_or_urls(setup):
     client, service, project = setup
     _, agent = connect(client, capabilities=["pages"])
