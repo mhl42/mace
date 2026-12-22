@@ -1,6 +1,10 @@
 """Support flags: which content of a page cites evidence, computed at index time without a model."""
 
+import random
+import re
+
 import pytest
+from test_links import FRONT, completes
 
 from mace import okf
 from mace.errors import MaceError
@@ -66,6 +70,245 @@ def test_uncited_ranges_count_lines_in_the_markdown_and_shorten_excerpts():
     assert markdown.split("\n")[item["start_line"] - 1].startswith("word word")
     assert item["start_line"] == item["end_line"]
     assert len(item["excerpt"]) == 120 and item["excerpt"].endswith("\u2026")
+
+
+# The pattern that okf.content_blocks used to find the separator row of a table. It is correct and
+# quadratic: a run of spaces after a cell can be divided between its optional parts in many ways,
+# and each is tried. It stays here as the reference for okf.table_separator.
+SEPARATOR_REFERENCE = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
+SEPARATORS = [
+    "-",
+    "---",
+    ":-",
+    "-:",
+    ":-:",
+    ":---:",
+    "|-",
+    "-|",
+    "|-|",
+    "|:-:|",
+    "| - |",
+    "| --- | --- |",
+    "---|---",
+    "--- | ---",
+    ":---|---:",
+    "|:-|-:|",
+    "| :--- | ---: | :---: |",
+    "-|-",
+    "|-|-",
+    "-|-|",
+    " | - | ",
+    "|\t-\t|",
+    "|\xa0---\xa0|",
+    "\x0c-\x1c|\x85-\u2003",
+]
+OTHER_LINES = [
+    "",
+    " ",
+    "|",
+    "||",
+    "|||",
+    "| |",
+    ":",
+    "::",
+    "|:|",
+    "- -",
+    "|- -|",
+    "|-||",
+    "||-|",
+    "-||-",
+    "| |-|",
+    "|-| |",
+    "|-|x",
+    "x|-|",
+    "|-x-|",
+    "|-:-|",
+    "|:-:-|",
+    "|::-|",
+    "--:--",
+    "| a |",
+    "|=|",
+    "===",
+    "- - -",
+    "\\|-|",
+    "|\\-|",
+    "|\u200b-|",
+    "|-" + " " * 30 + "x",
+    "-" + " " * 30 + "x",
+]
+# Page bodies with the result of okf.support(body, {"src-snap"}) from the version with that pattern.
+# Which lines are a table's header, its separator row and its rows decides what counts as uncited.
+PINNED = [
+    ("| a | b |\n| --- | --- |\n| c | d |\n", ("unsupported", [(3, 3, "| c | d |")])),
+    ("| a |\n|---|\n", ("supported", [])),
+    ("| a |\n| b |\n", ("unsupported", [(1, 1, "| a |"), (2, 2, "| b |")])),
+    ("a | b\n--- | ---\nc | d\n", ("unsupported", [(1, 3, "a | b --- | --- c | d")])),
+    ("| a |\n---\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| a |\n:-:\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| a |\n-\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| a |\n-|-\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| a |\n--- | ---\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| a |\n| - | - |x\n| b |\n", ("unsupported", [(1, 1, "| a |"), (2, 2, "| - | - |x"), (3, 3, "| b |")])),
+    (
+        "| a |\n| - | - | x\n| b |\n",
+        ("unsupported", [(1, 1, "| a |"), (2, 2, "| - | - | x"), (3, 3, "| b |")]),
+    ),
+    ("| a |\n|-||\n| b |\n", ("unsupported", [(1, 1, "| a |"), (3, 3, "| b |")])),
+    ("| a |\n||-|\n| b |\n", ("unsupported", [(1, 1, "| a |"), (3, 3, "| b |")])),
+    ("| a |\n|- -|\n| b |\n", ("unsupported", [(1, 1, "| a |"), (3, 3, "| b |")])),
+    ("| a |\n| :-- : |\n| b |\n", ("unsupported", [(1, 1, "| a |"), (3, 3, "| b |")])),
+    ("| a |\n|:|\n| b |\n", ("unsupported", [(1, 1, "| a |"), (3, 3, "| b |")])),
+    ("| a |\n|::|\n| b |\n", ("unsupported", [(1, 1, "| a |"), (3, 3, "| b |")])),
+    ("| a |\n|:-:-|\n| b |\n", ("unsupported", [(1, 1, "| a |"), (3, 3, "| b |")])),
+    ("|\n|-|\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("||\n| a |\n|\n| |\n", ("unsupported", [(2, 2, "| a |")])),
+    ("|-|\n| b |\n", ("unsupported", [(2, 2, "| b |")])),
+    ("|-\n| b |\n", ("unsupported", [(2, 2, "| b |")])),
+    ("-|\n| b |\n", ("unsupported", [(2, 2, "| b |")])),
+    ("| a |\n|-|\n|-|\n| b |\n", ("unsupported", [(4, 4, "| b |")])),
+    ("| a |\n |-|\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| a |\n\t|:-:|\t\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("   | a |\n   | --- |\n   | b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("    | a |\n    | --- |\n    | b |\n", ("supported", [])),
+    ("| a |\n|\xa0---\xa0|\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| a |\n|\x0c-\x0c|\x1c-\x85|\u2003:-:\u2003|\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| a |\n|\u200b-|\n| b |\n", ("unsupported", [(1, 1, "| a |"), (3, 3, "| b |")])),
+    ("| a |\r\n| --- |\r\n| b |\r\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| a |\r| --- |\r| b |\n", ("unsupported", [(1, 1, "| a |\r| --- |\r| b |")])),
+    ("| a | b |\n| --- |\n| c |\n", ("unsupported", [(3, 3, "| c |")])),
+    ("| a |\n| --- | --- | --- |\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| a |\n|:--|--:|:-:|---|\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| a |\n|:--|--:|:-:|---\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| a |\n:--|--:|:-:|---|\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| `a|b` | c |\n| --- | --- |\n| \\| | d |\n", ("unsupported", [(3, 3, "| \\| | d |")])),
+    ("| a |\n|\\-|\n| b |\n", ("unsupported", [(1, 1, "| a |"), (3, 3, "| b |")])),
+    ("| a |\n\n| --- |\n| b |\n", ("unsupported", [(1, 1, "| a |"), (4, 4, "| b |")])),
+    ("Text\n| --- |\n| b |\n", ("unsupported", [(1, 1, "Text"), (3, 3, "| b |")])),
+    ("| a |\ntext\n", ("unsupported", [(1, 1, "| a |"), (2, 2, "text")])),
+    ("| a |\n===\n| b |\n", ("unsupported", [(1, 1, "| a |"), (3, 3, "| b |")])),
+    ("| a |\n- - -\n| b |\n", ("unsupported", [(1, 1, "| a |"), (3, 3, "| b |")])),
+    ("> | a |\n> | --- |\n> | b |\n", ("unsupported", [(1, 3, "| a | | --- | | b |")])),
+    ("- | a |\n  | --- |\n  | b |\n", ("unsupported", [(1, 1, "| a |"), (3, 3, "| b |")])),
+    ("| a[^1] |\n| --- |\n| b[^1] |\n| c |\n\n[^1]: S.\n", ("partial", [(4, 4, "| c |")])),
+    ("|-" + " " * 30 + "x\n", ("unsupported", [(1, 1, "|-" + " " * 30 + "x")])),
+    ("|-" + " " * 30 + "\n| b |\n", ("unsupported", [(2, 2, "| b |")])),
+    ("| a |\n-" + " " * 30 + "x\n", ("unsupported", [(1, 1, "| a |"), (2, 2, "x")])),
+    ("| a |\n-" + " " * 30 + "\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("| a |\n| -" + " " * 30 + "| -" + "\t" * 30 + "|\n| b |\n", ("unsupported", [(3, 3, "| b |")])),
+    ("one\ntwo\nthree\n", ("unsupported", [(1, 3, "one two three")])),
+    ("one  \n  two\n\tthree\n", ("unsupported", [(1, 3, "one two three")])),
+    ("> one\n> two\nlazy\n> three\n", ("unsupported", [(1, 2, "one two"), (3, 3, "lazy"), (4, 4, "three")])),
+    ("> one\n>\n> two\n> three\n", ("unsupported", [(1, 1, "one"), (3, 4, "two three")])),
+    (">one\n>> two\n> > three\n", ("unsupported", [(1, 3, "one two three")])),
+    (
+        "- one\n  two\n  three\n- four\nfive\n",
+        ("unsupported", [(1, 3, "one two three"), (4, 5, "four five")]),
+    ),
+    ("- one\n\n    two\n    three\n", ("unsupported", [(1, 1, "one"), (3, 4, "two three")])),
+    ("1. one\ntwo\n\nthree\n", ("unsupported", [(1, 2, "one two"), (4, 4, "three")])),
+    ("one\ntwo\n---\nthree\n===\nfour\n", ("unsupported", [(6, 6, "four")])),
+    ("one\n \ntwo\n\t\nthree\n", ("unsupported", [(1, 1, "one"), (3, 3, "two"), (5, 5, "three")])),
+    ("one\r\ntwo\r\n\r\nthree\r\n", ("unsupported", [(1, 2, "one two"), (4, 4, "three")])),
+    ("one[^a]\ntwo\n\nthree\nfour[^a]\n\n[^a]: S.\n", ("supported", [])),
+    (
+        "A.[^a]\n\nB.[^b]\n\nC.[^c]\n\n[^a]: S.\n[^b]: [Snap](/references/src-snap/x.md)\n",
+        ("partial", [(3, 3, "B.[^b]"), (5, 5, "C.[^c]")]),
+    ),
+    ("A.[^src-snap]\n\n[^src-snap]: Snapshot.\n", ("unsupported", [(1, 1, "A.[^src-snap]")])),
+    (
+        "A.[^a]\n\n[^a]: references/src-real/a.md references/src-snap/b.md\n",
+        ("unsupported", [(1, 1, "A.[^a]")]),
+    ),
+    ("A.[^a]\n\n[^a]: First.\n[^a]: references/src-snap/b.md\n", ("unsupported", [(1, 1, "A.[^a]")])),
+    ("A.[^a]\n\n[^a]: references/src-snap/b.md\n[^a]: Last.\n", ("supported", [])),
+    ("A.[^a][^b]\n\n[^a]: references/src-snap/x.md\n[^b]: Real.\n", ("supported", [])),
+    ("A.[^a]\n\n[^a]: Start\n    references/src-snap/x.md\n", ("supported", [])),
+    ("A.[^a]\n\n[^a]: references/src-snap\n", ("supported", [])),
+    ("A.[^a b]\n\n[^a b]: A label with a space.\n", ("supported", [])),
+    ("A.[^a]\nB.[^a]\n\nC.[^a]\n\n- D[^a]\n\n[^a]: S.\n", ("supported", [])),
+    ("A.[^a]:\n\n[^a]: S.\n", ("unsupported", [(1, 1, "A.[^a]:")])),
+    ("", ("supported", [])),
+    ("\n", ("supported", [])),
+]
+
+
+def test_table_separator_matches_the_reference_pattern():
+    assert [line for line in SEPARATORS + OTHER_LINES if okf.table_separator(line)] == SEPARATORS
+    for line in SEPARATORS + OTHER_LINES:
+        assert okf.table_separator(line) is bool(SEPARATOR_REFERENCE.match(line)), repr(line)
+
+
+def test_table_separator_matches_the_reference_pattern_on_random_lines():
+    generator = random.Random(20261221)
+    spaces = [" ", " ", "\t", "\x0b", "\x0c", "\x1c", "\x85", "\xa0", "\u2003", "\u3000"]
+    alphabet = ["|", "|", "|", "-", "-", "-", "--", ":", ":", "a", "\\", "\u200b", *spaces]
+    for _ in range(20000):
+        line = "".join(generator.choice(alphabet) for _ in range(generator.randrange(0, 12)))
+        assert okf.table_separator(line) is bool(SEPARATOR_REFERENCE.match(line)), repr(line)
+
+
+def test_blocks_and_citations_are_read_as_before():
+    assert [(body, okf.support(body, {"src-snap"})) for body, _ in PINNED] == PINNED
+
+
+@pytest.mark.parametrize(
+    "start,unit,end",
+    [
+        ("|-", " ", "x"),  # A row that is a separator row up to its last character.
+        ("|a|\n-", " ", "x"),  # The same line under a row, where it is read as that row's separator.
+        ("", "a\n", ""),  # One paragraph of many lines.
+        ("", ">a\n", ""),  # One quoted paragraph of many lines.
+        ("- a\n", "a\n", ""),  # One list item of many lines.
+    ],
+)
+def test_content_blocks_are_linear(start, unit, end):
+    """The indexer counts evidence after the commit point, and read_page counts it again on every read."""
+    code = (
+        "import sys; from mace import okf; "
+        "okf.content_blocks(sys.argv[1] + sys.argv[2] * int(sys.argv[4]) + sys.argv[3])"
+    )
+    assert completes(code, 20, start, unit, end, str(1024 * 1024 // len(unit)))
+
+
+def test_references_to_one_definition_are_linear():
+    """A definition that names many sources is read once, not once for each reference to it."""
+    code = (
+        "import sys; from mace import okf; count = int(sys.argv[1]); "
+        "okf.support('A fact.[^a]\\n\\n' * count + '[^a]: ' + 'references/src-1/a.md ' * count, {'src-2'})"
+    )
+    assert completes(code, 20, str(32 * 1024))
+
+
+def test_page_with_a_long_table_line_cannot_stall_the_service(tmp_path):
+    """The indexer counts evidence after the commit point, so a restart would count it again."""
+    from mace.store import Store
+
+    code = """
+import sys
+from mace.auth import Principal
+from mace.jobs import Jobs
+from mace.service import Service
+from mace.store import Store
+
+store = Store(__import__("pathlib").Path(sys.argv[1]))
+project = store.create_project("Research")["id"]
+Service(store, Jobs(store, None)).call(
+    "create_page",
+    Principal("abc123", "agent:abc123", True, direct_publish=True),
+    project_id=project,
+    concept_id="concepts/line",
+    markdown=sys.argv[2] + "|-" + " " * (256 * 1024) + "x\\n",
+    idempotency_key="k",
+)
+read = store.read_page(project, "concepts/line")
+assert read["support"] == "unsupported" and [block["excerpt"][:2] for block in read["uncited"]] == ["|-"]
+store.close()
+"""
+    assert completes(code, 30, str(tmp_path / "data"), FRONT)
+    store = Store(tmp_path / "data")
+    items = {i["concept_id"]: i for i in store.pages(store.projects()["items"][0]["id"])["items"]}
+    assert (items["concepts/line"]["support"], items["concepts/line"]["uncited_blocks"]) == ("unsupported", 1)
+    store.close()
 
 
 def test_pages_list_search_and_read_carry_support_and_filter_on_it(store, project):
