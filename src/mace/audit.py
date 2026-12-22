@@ -81,6 +81,8 @@ def listing(store, client_id=None, cursor=None, limit=50):
         before = int(cursor) if cursor else None
     except ValueError:
         raise MaceError("VALIDATION_ERROR", "Invalid cursor.") from None
+    if before is not None and not -(2**63) <= before < 2**63:  # What SQLite holds in an integer.
+        raise MaceError("VALIDATION_ERROR", "Invalid cursor.")
     clauses, params = ["1=1"], []
     if client_id:
         clauses.append("client_id=?")

@@ -312,6 +312,8 @@ class Jobs:
         if state is not None and state not in (*RESTING, *ACTIVE):
             raise MaceError("VALIDATION_ERROR", "Unknown job state.")
         offset = int(cursor or 0)
+        if offset >= 2**63:  # More than SQLite holds in an integer.
+            raise MaceError("VALIDATION_ERROR", "Invalid cursor.")
         with self.store.sql() as db:
             rows = [
                 json.loads(r["data"])

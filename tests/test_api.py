@@ -56,6 +56,35 @@ def test_api_edit_export_restore(client, markdown):
         assert [i["message"] for i in items] == [message]
 
 
+def test_a_cursor_that_sqlite_cannot_hold_is_refused(client, markdown):
+    app = client.app
+    p = client.post("/api/projects", json={"name": "Cursors"}).json()["id"]
+    url = f"/api/projects/{p}"
+    for name in ("one", "two"):
+        app.state.store.write_page(p, f"concepts/{name}", markdown, None, create=True)
+        app.state.jobs.enqueue(p, "human:owner", name + ".txt", name.encode())
+        token = client.post("/api/clients", json={"label": name}).json()["token"]
+    listings = (("/api/audit", {}), (url + "/jobs", {}), (url + "/search", {"query": "staging"}))
+    for path, query in listings:
+        # A cursor that the listing returned still pages to the end.
+        first = client.get(path, params={**query, "limit": 1}).json()
+        rest = client.get(path, params={**query, "limit": 1, "cursor": first["next_cursor"]}).json()
+        assert len(first["items"]) == len(rest["items"]) == 1 and rest["next_cursor"] is None, path
+        # SQLite holds integers below 2**63. A cursor beyond them answered HTTP 500.
+        for cursor in (2**63, 2**64, 10**30):
+            refused = client.get(path, params={**query, "cursor": str(cursor)})
+            assert refused.status_code == 400, (path, cursor)
+            assert refused.json()["error"] == {"code": "VALIDATION_ERROR", "message": "Invalid cursor."}
+        assert client.get(path, params={**query, "cursor": str(2**63 - 1)}).status_code == 200, path
+    assert client.get("/api/audit", params={"cursor": str(-(2**63) - 1)}).status_code == 400
+    assert client.get("/api/audit", params={"cursor": str(-(2**63))}).json()["items"] == []
+    # An agent's tools reach the same listings.
+    agent = app.state.credentials.client(token)
+    for tool, arguments in (("list_jobs", {}), ("search", {"query": "staging"})):
+        with pytest.raises(MaceError, match="Invalid cursor"):
+            app.state.service.call(tool, agent, project_id=p, cursor=str(2**63), **arguments)
+
+
 def test_client_capability_and_revocation(client, markdown):
     p = client.post("/api/projects", json={"name": "Token test"}).json()["id"]
     c = client.post("/api/clients", json={"label": "Reader"}).json()

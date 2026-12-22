@@ -1805,6 +1805,8 @@ class Store:
             words = query_words(query)
             if not words:
                 return {"project_id": project_id, "items": [], "next_cursor": None}
+            if int(cursor or 0) >= 2**63:  # More than SQLite holds in an integer.
+                raise MaceError("VALIDATION_ERROR", "Invalid cursor.")
             expr = " OR ".join('"' + w + '"' for w in words)
             clauses = ["search MATCH ?", "search.project=?", "pages.diagnostic IS NULL"]
             params = [expr, project_id]
