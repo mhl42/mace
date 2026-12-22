@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import uuid
 from contextlib import ExitStack, contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import audit, indexes, okf
@@ -1460,22 +1460,38 @@ class Store:
         Sources, generated indexes and logs are left out: they are not pages anyone edits."""
         with self.lock(project_id):
             self.project(project_id)
-            where, values = ["r.project=?"], [project_id]
+            where, values, after = ["r.project=?"], [project_id], None
             if since is not None and str(since).strip():
                 since = str(since).strip()
-                if since.isdigit():
+                try:
+                    # isdigit() is also true for ², which is no number. SQLite holds integers below 2**63.
+                    if since.isdigit() and int(since) < 2**63:
+                        after = int(since)
+                except ValueError:
+                    pass
+                if after is not None:
                     where.append("r.seq>?")
-                    values.append(int(since))
+                    values.append(after)
                 else:
                     try:
-                        datetime.fromisoformat(since.replace("Z", "+00:00"))
+                        moment = datetime.fromisoformat(since.replace("Z", "+00:00"))
                     except ValueError:
                         raise MaceError(
                             "VALIDATION_ERROR",
                             "since takes the next value of an earlier call, or an ISO time.",
                         ) from None
-                    where.append("r.at>?")
-                    values.append(since)
+                    if moment.tzinfo is not None:
+                        try:
+                            moment = moment.astimezone(timezone.utc)
+                        except OverflowError:
+                            pass  # Outside the years 1 to 9999 in UTC. No revision is within a day of either.
+                    # A stored time is UTC with six decimal places, or none when they are all 0. Text
+                    # orders the stored times as the clock does, except that one without decimal places
+                    # sorts after every other time of its second. In the second of since it is not
+                    # after since: leave it out.
+                    at = moment.replace(tzinfo=None).isoformat(timespec="microseconds")
+                    where.append("r.at>? AND r.at<>?")
+                    values.extend([at + "Z", at[:19] + "Z"])
             with self.sql() as db:
                 rows = db.execute(
                     f"""SELECT r.seq,r.id,r.revision,r.at,r.actor,r.message,c.label,
@@ -1522,8 +1538,8 @@ class Store:
             ]
             # Without more, next is the newest change seen, so a later call starts after it.
             following = items[-1]["seq"] if more else (last or 0)
-            if since is not None and str(since).strip().isdigit() and not items and not more:
-                following = max(following, int(str(since).strip()))
+            if after is not None and not items and not more:
+                following = max(following, after)
             return {"project_id": project_id, "items": items, "next": str(following), "more": more}
 
     def read_revision(self, project_id, concept_id, seq):
