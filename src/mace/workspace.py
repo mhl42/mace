@@ -468,17 +468,41 @@ class Workspace:
     def estimate(self):
         projects = self.store.connected_projects()
         pairs = self.candidates(projects) if len(projects) > 1 else []
-        payload = sum(token_count(self._pair_payload(f"P{i}", pair)) for i, pair in enumerate(pairs)) + len(
-            pairs
-        ) // PAIRS_PER_CALL * token_count(CONNECT_INSTRUCTIONS)
-        topics = self._conflict_topics()
+        batches = self._batches(pairs)
+        calls = [call for topic in self._conflict_topics() for call in topic["calls"]]
+        topics = {call["key"] for call in calls}
         return {
             "projects": [{"project_id": p, "name": _label(self.store, p)} for p in projects],
             "pairs": len(pairs),
             "topics": len(topics),
-            "calls": -(-len(pairs) // PAIRS_PER_CALL) + len(topics),
-            "input_tokens": payload + sum(token_count(t["payload"]) for t in topics),
+            "calls": len(batches) + len(calls),
+            "input_tokens": sum(
+                token_count(self._pair_payload(k, p)) for batch in batches for k, p in batch.items()
+            )
+            + len(batches) * token_count(CONNECT_INSTRUCTIONS)
+            + sum(token_count(call["payload"]) for call in calls)
+            + len(calls) * token_count(CONFLICT_INSTRUCTIONS),
         }
+
+    @staticmethod
+    def _batches(pairs):
+        """Batches of candidate pairs, one model call each; a call judges pairs of one pair of projects.
+
+        Whatever the model writes for a pair (topic, reason) comes from a call that saw only the two
+        projects of that pair, so it never carries text of a third project to a connection scoped to two.
+        """
+        groups = {}
+        for pair in pairs:
+            groups.setdefault(frozenset((pair["a"]["project"], pair["b"]["project"])), []).append(pair)
+        batches, n = [], 0
+        for group in groups.values():
+            for start in range(0, len(group), PAIRS_PER_CALL):
+                batch = {}
+                for pair in group[start : start + PAIRS_PER_CALL]:
+                    n += 1
+                    batch[f"P{n}"] = pair
+                batches.append(batch)
+        return batches
 
     def _pair_payload(self, key, pair):
         def side(page):
@@ -578,10 +602,7 @@ class Workspace:
                 raise MaceError("PROVIDER_ERROR", "Configure a synthesis provider in Settings.")
             pairs = await blocking(self.candidates)
             run["stats"] = {"pairs": len(pairs), "proposed": 0, "unrelated": 0, "conflicts": 0, "topics": 0}
-            for start in range(0, len(pairs), PAIRS_PER_CALL):
-                batch = {
-                    f"P{start + i + 1}": pair for i, pair in enumerate(pairs[start : start + PAIRS_PER_CALL])
-                }
+            for batch in self._batches(pairs):
                 content = json.dumps(
                     {"pairs": [self._pair_payload(k, p) for k, p in batch.items()]}, ensure_ascii=False
                 )
@@ -967,8 +988,15 @@ class Workspace:
     # Conflicts
 
     def _conflict_topics(self, force=False):
-        """Topics whose pages span two or more projects and changed since they were last compared."""
+        """Topics whose pages span two or more projects and changed since they were last compared.
+
+        Each topic comes with its model calls, one per pair of its projects that an accepted connection
+        of the topic joins directly, each given the pages of those two projects only: what a conflict
+        between two projects records (claims, summary, scope note, topic name) comes from a call that
+        saw nothing of a third project, which a connection scoped to those two must not read.
+        """
         topics = []
+        connections = self.connections(None, "accepted")
         for topic in self.topics(None):
             if len(topic["projects"]) < 2:
                 continue
@@ -991,26 +1019,42 @@ class Workspace:
                 ).fetchone()
             if checked and checked[0] == fingerprint and not force:
                 continue
-            keyed = {}
-            payload = {"topic": topic["topic"], "pages": []}
-            for i, (project, page, row) in enumerate(pages, 1):
-                key = f"T{i}"
-                meta = json.loads(row["metadata"], parse_constant=str)
-                keyed[key] = (project["project_id"], page["concept_id"], page["title"])
-                payload["pages"].append(
-                    {
-                        "key": key,
-                        "project": project["project_name"],
-                        "title": page["title"],
-                        "text": row["body"][: PAGE_TEXT * 2],
-                        "sources": [
-                            {"id": s.get("id"), "title": s.get("title"), "captured_at": s.get("captured_at")}
-                            for s in meta.get("sources", [])
-                            if isinstance(s, dict)
-                        ][:20],
-                    }
-                )
-            topics.append({**topic, "fingerprint": fingerprint, "keyed": keyed, "payload": payload})
+            # The topic's name for a pair of projects: that of a connection between the two.
+            names = {}
+            for c in connections:
+                if topic_key(c["topic"]) == topic["key"]:
+                    names.setdefault(tuple(sorted((c["a"]["project_id"], c["b"]["project_id"]))), c["topic"])
+            calls = []
+            for (first, second), name in sorted(names.items()):
+                shown = [(p, g, r) for p, g, r in pages if p["project_id"] in (first, second)]
+                if len({p["project_id"] for p, _, _ in shown}) < 2:
+                    continue
+                keyed = {}
+                payload = {"topic": name, "pages": []}
+                for i, (project, page, row) in enumerate(shown, 1):
+                    key = f"T{i}"
+                    meta = json.loads(row["metadata"], parse_constant=str)
+                    text = row["body"][: PAGE_TEXT * 2]
+                    keyed[key] = (project["project_id"], page["concept_id"], page["title"], text)
+                    payload["pages"].append(
+                        {
+                            "key": key,
+                            "project": project["project_name"],
+                            "title": page["title"],
+                            "text": text,
+                            "sources": [
+                                {
+                                    "id": s.get("id"),
+                                    "title": s.get("title"),
+                                    "captured_at": s.get("captured_at"),
+                                }
+                                for s in meta.get("sources", [])
+                                if isinstance(s, dict)
+                            ][:20],
+                        }
+                    )
+                calls.append({"key": topic["key"], "topic": name, "keyed": keyed, "payload": payload})
+            topics.append({**topic, "fingerprint": fingerprint, "calls": calls})
         return topics
 
     async def _check_conflicts(self, run):
@@ -1018,13 +1062,14 @@ class Workspace:
         topics = await blocking(self._conflict_topics)
         run["stats"]["topics"] = len(topics)
         for topic in topics:
-            found, usage = await self.provider.structured(
-                json.dumps(topic["payload"], ensure_ascii=False), CONFLICT_INSTRUCTIONS, ConflictReport
-            )
-            self._count(run, usage)
-            run["stats"]["conflicts"] += await blocking(
-                self._record_conflicts, topic, found.get("conflicts", [])
-            )
+            for call in topic["calls"]:
+                found, usage = await self.provider.structured(
+                    json.dumps(call["payload"], ensure_ascii=False), CONFLICT_INSTRUCTIONS, ConflictReport
+                )
+                self._count(run, usage)
+                run["stats"]["conflicts"] += await blocking(
+                    self._record_conflicts, call, found.get("conflicts", [])
+                )
             with self.store.sql() as db:
                 db.execute(
                     "INSERT OR REPLACE INTO topic_checks VALUES (?,?,?)",
@@ -1032,7 +1077,12 @@ class Workspace:
                 )
             await blocking(self._save_run, run)
 
+    @staticmethod
+    def _plain(text):
+        return " ".join(re.sub(r"[*_`]", "", str(text)).casefold().split())
+
     def _record_conflicts(self, topic, items):
+        """Record the conflicts one model call found; topic is that call (its pages, keys and name)."""
         added = 0
         for item in items:
             a, b = topic["keyed"].get(item.get("a_page")), topic["keyed"].get(item.get("b_page"))
@@ -1046,6 +1096,12 @@ class Workspace:
                 "b": claim(item, "b"),
             }
             if not claims["a"]["claim"] or not claims["b"]["claim"]:
+                continue
+            # A claim is quoted from the page it is attributed to: one that is not there is dropped.
+            if any(
+                self._plain(claims[k]["claim"]) not in self._plain(page[3])
+                for k, page in (("a", a), ("b", b))
+            ):
                 continue
             suggestion, rule = precedence(claims["a"], claims["b"], bool(item.get("scoped")))
             identity = digest_of([a[0], a[1], b[0], b[1], claims["a"]["claim"], claims["b"]["claim"]])

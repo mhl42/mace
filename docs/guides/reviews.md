@@ -76,10 +76,10 @@ Counts pages that are supported, partly supported or unsupported by citations, b
 Projects are separate until you connect them.
 
 1. In each project that should take part, open **Wiki health → Connections & conflicts** and turn on **Connect with other projects**.
-2. Choose **Find connections…**. After the estimate, MACE finds candidate page pairs locally and asks the model how they relate (same topic, part of, depends on, refines, contradicts). Only pages of connected projects are sent.
+2. Choose **Find connections…**. After the estimate, MACE finds candidate page pairs locally and asks the model how they relate (same topic, part of, depends on, refines, contradicts). Only pages of connected projects are sent, and each model call sees the pages of two projects only.
 3. Each connection waits in **Reviews**. Accept it, optionally adding a See also link to both pages, or reject it.
 
-The same run compares claims about shared topics. A conflict shows what differs, both claims, their source dates, and asks **Which one is right?** MACE marks the side it would pick (the newer source, or the primary document) but applies nothing:
+The same run compares claims about shared topics, one model call for each pair of projects a topic connects. A conflict shows what differs, both claims, their source dates, and asks **Which one is right?** MACE marks the side it would pick (the newer source, or the primary document) but applies nothing:
 
 - **This one is right** proposes a correction to the other page, rewritten from the side you picked and citing it. Accept it in **Reviews** to resolve the conflict.
 - **Both are right: they cover different situations** adds a note to both pages.
