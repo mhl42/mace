@@ -78,6 +78,8 @@ FALLBACK_OUTPUT_BUDGET = 64_000
 IMPROVE_OUTPUT_SHARE = 0.5
 # At most this many pages per improve call, so that each call stays reasonably quick.
 IMPROVE_MAX_PAGES = 12
+# The most pages that one model reply may propose.
+PROPOSAL_MAX_PAGES = 50
 MAX_NOTE = 4000
 MAX_CHANGE_REQUESTS = 20
 # How long a failed job stays among the things waiting for the owner, unless dismissed earlier, and
@@ -2104,8 +2106,11 @@ class Jobs:
             proposal = Proposal.model_validate({"retired": [], **job["proposal"]}).model_dump()
         except ValueError:
             raise MaceError("VALIDATION_ERROR", "Synthesis proposal has an invalid schema.") from None
-        if len(proposal["pages"]) > 50:
-            raise MaceError("LIMIT_EXCEEDED", "Proposal exceeds 50 pages.")
+        # One model reply may change this many pages. A folder improved in parts joins one reply per part,
+        # and each was checked on its own (_validate_part), so together they may hold as many as the parts.
+        limit = PROPOSAL_MAX_PAGES * max(1, len(job.get("part_pages") or []))
+        if len(proposal["pages"]) > limit:
+            raise MaceError("LIMIT_EXCEEDED", f"Proposal exceeds {limit} pages.")
         job["warnings"] = list(dict.fromkeys(job["warnings"] + proposal["warnings"]))
         evidence, hashes = {}, {}
         for item in staged:

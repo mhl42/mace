@@ -358,3 +358,47 @@ async def test_a_part_cannot_replace_a_page_it_was_not_shown(paired, monkeypatch
     # The part's other pages, and the other parts', are accepted as usual.
     accepted = client.post(decide, json={"decisions": [{"concept_id": flat(5), "decision": "accept"}]})
     assert accepted.status_code == 200, accepted.text
+
+
+class Splitting(Recorder):
+    """Splits every page it is given into `each` pages; `each` for one call may be set apart."""
+
+    def __init__(self, each, first=None):
+        super().__init__()
+        self.each, self.first, self.count = each, first, 0
+
+    async def structured(self, content, instructions, schema):
+        self.count += 1
+        each = self.first if self.count == 1 and self.first else self.each
+        pages = [
+            item(f"{p['concept_id']}/s{n:02d}", f"Fact {n}.", p["concept_id"])
+            for p in json.loads(content)["existing_pages"]
+            for n in range(each)
+        ]
+        return {"pages": pages, "retired": [], "warnings": [], "needs_review": False}, {"total_tokens": 1}
+
+
+async def test_parts_may_change_more_pages_together_than_one_reply_may(paired, monkeypatch):
+    client, app = paired
+    pid, job_id, _ = setup(client, app, monkeypatch)
+    provider = app.state.jobs.provider = Splitting(12)  # Parts of 24, 24 and 12 pages.
+    await app.state.jobs.run(pid, job_id)
+    held = job_state(client, pid, job_id)
+    assert held["state"] == "needs_review", held
+    assert provider.count == 3
+    review = client.get(f"/api/projects/{pid}/jobs/{job_id}/review").json()
+    assert len(review["items"]) == 60
+    decisions = [{"concept_id": i["concept_id"], "decision": "accept"} for i in review["items"]]
+    done = client.post(f"/api/projects/{pid}/jobs/{job_id}/review/pages", json={"decisions": decisions})
+    assert done.status_code == 200, done.text
+    assert job_state(client, pid, job_id)["state"] == "completed"
+
+
+async def test_one_part_may_not_change_more_pages_than_one_reply_may(paired, monkeypatch):
+    client, app = paired
+    pid, job_id, _ = setup(client, app, monkeypatch)
+    provider = app.state.jobs.provider = Splitting(1, first=26)  # 52 pages in the first part.
+    await app.state.jobs.run(pid, job_id)
+    failed = job_state(client, pid, job_id)
+    assert failed["state"] == "failed" and "50 pages" in failed["error"]["message"]
+    assert provider.count == 1
