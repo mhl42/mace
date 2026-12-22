@@ -10,6 +10,9 @@ import yaml
 from .errors import MaceError
 
 MAX_PAGE_BYTES = 2 * 1024 * 1024
+# Levels of mappings and lists in frontmatter, the top mapping included. The YAML writer and the
+# JSON encoder recurse: a page nested a few hundred levels deep could be read but not rendered again.
+MAX_FRONTMATTER_DEPTH = 32
 # The destination and the optional title of an inline link, from the "](" after its text.
 DESTINATION = re.compile(r"\]\(([^\s)]+)(?:\s+[^)]*)?\)")
 
@@ -21,6 +24,18 @@ SYSTEM_AREAS = ("references", "assets")
 def reserved(path):
     # Case-insensitive: on APFS or NTFS concepts/x/INDEX.md is the same file as the generated index.
     return PurePosixPath(path).name.casefold() in {"index.md", "log.md"}
+
+
+def generated_folder(path):
+    """The first folder of `path` named like a file that MACE writes (index.md, log.md), or None.
+
+    Such a folder takes the place of a generated index: nothing inside it can be a page.
+    """
+    parts = PurePosixPath(path).parts[:-1]
+    for n, name in enumerate(parts):
+        if reserved(name):
+            return "/".join(parts[: n + 1])
+    return None
 
 
 def system_area(concept_id):
@@ -46,6 +61,37 @@ def check_new_concept_id(concept_id):
         )
 
 
+def depth(value):
+    """How many levels of mappings and lists `value` has: a flat mapping has 1. Without recursion."""
+    deepest, pending = 0, [(value, 1)]
+    while pending:
+        item, level = pending.pop()
+        if isinstance(item, dict):
+            children = item.values()
+        elif isinstance(item, (list, tuple)):
+            children = item
+        else:
+            continue
+        deepest = max(deepest, level)
+        if deepest > MAX_FRONTMATTER_DEPTH:
+            break
+        pending.extend((child, level + 1) for child in children)
+    return deepest
+
+
+def json_depth(text):
+    """The nesting of a JSON text, counted without decoding it: strings are skipped."""
+    deepest = level = 0
+    for token in re.finditer(r'"(?:[^"\\]|\\.)*"|[\[{]|[\]}]', text):
+        mark = token.group()
+        if mark in ("[", "{"):
+            level += 1
+            deepest = max(deepest, level)
+        elif mark in ("]", "}"):
+            level -= 1
+    return deepest
+
+
 def parse(markdown: str, path: str, stored: bool = False):
     # ``stored`` is for the page that a write replaces. An earlier version accepted NaN and
     # infinity. The state of such a page, its protection and its verification, must stay
@@ -56,6 +102,12 @@ def parse(markdown: str, path: str, stored: bool = False):
         raise MaceError("VALIDATION_ERROR", "Page text is not valid Unicode.") from None
     if size > MAX_PAGE_BYTES:
         raise MaceError("LIMIT_EXCEEDED", "A page may contain at most 2 MiB.")
+    folder = generated_folder(path)
+    if folder is not None:
+        raise MaceError(
+            "VALIDATION_ERROR",
+            f"The folder {folder} is named like a file that MACE writes; rename it to keep its pages.",
+        )
     meta, body = {}, markdown
     if markdown.startswith("---\n") or markdown.startswith("---\r\n"):
         parts = re.split(r"^---\s*$", markdown, maxsplit=2, flags=re.M)
@@ -70,6 +122,13 @@ def parse(markdown: str, path: str, stored: bool = False):
             raise MaceError("VALIDATION_ERROR", "Invalid YAML frontmatter (aliases unsupported).") from None
         if not isinstance(meta, dict) or any(not isinstance(k, str) for k in meta):
             raise MaceError("VALIDATION_ERROR", "Frontmatter must be a string-keyed mapping.")
+        # A stored page deeper than the limit (from before it) is still read for its protection, so
+        # that the owner can replace it.
+        if not stored and depth(meta) > MAX_FRONTMATTER_DEPTH:
+            raise MaceError(
+                "VALIDATION_ERROR",
+                f"Frontmatter may nest at most {MAX_FRONTMATTER_DEPTH} levels of lists and mappings.",
+            )
         body = parts[2].lstrip("\r\n")
     if not reserved(path) and (not isinstance(meta.get("type"), str) or not meta["type"].strip()):
         raise MaceError("VALIDATION_ERROR", "Concept frontmatter requires a non-empty type.")
@@ -114,7 +173,9 @@ def parse(markdown: str, path: str, stored: bool = False):
 
 
 def render(meta, body):
-    return "---\n" + yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).strip() + "\n---\n\n" + body
+    # Only the end is trimmed. A first key may start with a character that Python counts as white
+    # space, such as a no-break space; without it, it would be read back as another key.
+    return "---\n" + yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).rstrip() + "\n---\n\n" + body
 
 
 def target_id(path: str, href: str):
@@ -442,7 +503,11 @@ ATX_HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
 SETEXT = re.compile(r"^ {0,3}(=+|-+)\s*$")
 RULE = re.compile(r"^ {0,3}([-*_])(\s*\1){2,}\s*$")
 LIST_ITEM = re.compile(r"^\s*([-*+]|\d{1,9}[.)])(\s+|$)")
-TABLE_SEPARATOR = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
+# One cell of a table's separator row. The row is read cell by cell (table_separator): one pattern
+# for the whole row tries every way to divide a run of spaces between its optional parts, which
+# takes quadratic time on a line such as "|-" followed by spaces and a letter.
+SEPARATOR_CELL = re.compile(r":?-+:?")
+SEPARATOR_CHARACTERS = re.compile(r"[\s|:-]*")  # All that a separator row is made of; it holds a dash too.
 REFERENCE_ID = re.compile(r"references/([^/\s)\]]+)/")
 # Autolinks and wikilinks. Inline links and images are found with inline_links, in one pass. Each
 # class excludes the character that opens the next match, so no pattern scans to the end of a line
@@ -450,6 +515,21 @@ REFERENCE_ID = re.compile(r"references/([^/\s)\]]+)/")
 OTHER_LINKS = re.compile(r"<[a-z][a-z0-9+.-]*:[^<>\s]*>|\[\[[^\[\]\n]*\]\]", re.I)
 NAVIGATION = re.compile(r"^(see( also)?|related( pages)?|more|next|previous|back( to)?)?$")
 EXCERPT_CHARS = 120
+
+
+def table_separator(line):
+    """Whether a line is the separator row of a table: cells of dashes, each with optional colons.
+
+    A pipe may open the row and a pipe may close it, and spaces may surround each cell. One pass.
+    """
+    if "-" not in line or not SEPARATOR_CHARACTERS.fullmatch(line):
+        return False  # Most rows of a table hold other characters: they are answered without a split.
+    cells = [cell.strip() for cell in line.split("|")]
+    if len(cells) > 1 and not cells[0]:
+        del cells[0]  # The row opens with a pipe.
+    if len(cells) > 1 and not cells[-1]:
+        del cells[-1]  # The row closes with a pipe.
+    return all(SEPARATOR_CELL.fullmatch(cell) for cell in cells)
 
 
 def content_blocks(body):
@@ -464,6 +544,7 @@ def content_blocks(body):
     fence = None
     comment = in_footnote = False
     previous_blank, last_kind = True, None
+    below = (0, False)  # The line under the last row and whether it is a separator row: tested once.
 
     def close():
         nonlocal current
@@ -529,7 +610,8 @@ def content_blocks(body):
             if not text:
                 close()
             elif current is not None and current[0] == "quote":
-                current[2], current[3] = number, current[3] + [text]
+                current[2] = number
+                current[3].append(text)  # In place: a copy of the lines for each line is quadratic.
             else:
                 close()
                 current = ["quote", number, number, [text]]
@@ -538,10 +620,11 @@ def content_blocks(body):
         if stripped.startswith("|"):
             close()
             following = lines[number].rstrip("\r") if number < len(lines) else ""
-            if not TABLE_SEPARATOR.match(stripped) and not (
-                TABLE_SEPARATOR.match(following.strip()) and following.strip().startswith(("|", ":", "-"))
-            ):
-                blocks.append(["row", number, number, [stripped]])
+            separator = below[1] if below[0] == number else table_separator(stripped)
+            if not separator:
+                below = (number + 1, table_separator(following.strip()))
+                if not (below[1] and following.strip().startswith(("|", ":", "-"))):
+                    blocks.append(["row", number, number, [stripped]])
             previous_blank, last_kind = False, "row"
             continue
         if LIST_ITEM.match(line):
@@ -550,7 +633,8 @@ def content_blocks(body):
             previous_blank, last_kind = False, "item"
             continue
         if current is not None and current[0] in ("paragraph", "item") and not previous_blank:
-            current[2], current[3] = number, current[3] + [stripped]
+            current[2] = number
+            current[3].append(stripped)
         else:
             close()
             # A paragraph inside a list item, after a blank line, is a block of its own.
@@ -589,15 +673,14 @@ def support(body, snapshot_ids=()):
     point to a page snapshot: a snapshot is what a page said, not evidence for it.
     """
     snapshots = set(snapshot_ids)
-    definitions = footnote_definitions(body)
-
-    def evidence(label):
-        if label not in definitions or label in snapshots:
-            return False
-        return not any(sid in snapshots for sid in REFERENCE_ID.findall(definitions[label]))
-
+    # Each definition is read once, not once for every reference to it.
+    evidence = {
+        label
+        for label, definition in footnote_definitions(body).items()
+        if label not in snapshots and not any(sid in snapshots for sid in REFERENCE_ID.findall(definition))
+    }
     blocks = content_blocks(body)
-    uncited = [b for b in blocks if not any(evidence(label) for label in FOOTNOTE_REF.findall(b[2]))]
+    uncited = [b for b in blocks if not any(label in evidence for label in FOOTNOTE_REF.findall(b[2]))]
     if not uncited:
         status = "supported"
     elif len(uncited) == len(blocks):

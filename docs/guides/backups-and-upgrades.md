@@ -42,7 +42,7 @@ Exports move one project between installations, or keep a portable copy of its k
 
 Both are ZIP files. They leave out page history, settings, API keys, agent connections, running jobs and vaults.
 
-To import, choose **Import bundle** on **All projects** and pick an export or another OKF bundle. The import is checked first and becomes a **new** project; it never merges into an existing one. Broken links show as warnings.
+To import, choose **Import bundle** on **All projects** and pick an export or another OKF bundle. The import is checked first and becomes a **new** project; it never merges into an existing one. Broken links show as warnings. A bundle with a folder named `index.md` or `log.md` (names of files MACE writes), or named like the file of one of its pages, is refused with the path named; rename the folder and import again.
 
 Each vault has its own backup: see [Vaults](vaults.md#back-up-and-restore-a-vault).
 

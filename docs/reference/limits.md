@@ -56,6 +56,17 @@ spans projects; `get_graph` counts 3, or 5 with depth above 1; `get_workspace_gr
 one per 1,000 nodes; `search` across projects counts 2. A refused call says how many seconds to
 wait (`retry_after`).
 
+## Pages
+
+| Limit | Value |
+| --- | --- |
+| One page | 2 MiB |
+| Frontmatter nesting | 32 levels of mappings and lists, the top mapping included |
+
+A write, an agent's proposal or an import with a deeper page gets `VALIDATION_ERROR`; an import
+names the page. A page stored before this limit, or written on disk, gets a file diagnostic in the
+project, like other pages that fail validation, and moves skip it until it is repaired.
+
 ## Reads
 
 | Limit | Value |
@@ -102,6 +113,17 @@ them.
 | Owner's time to approve a request | 5 minutes |
 | Agent's time to collect an approved response | 60 seconds |
 
+## Find evidence
+
+| Limit | Value |
+| --- | --- |
+| Passages per paragraph | 3, from at most 8 sources |
+| Paragraph and source-block comparisons in one estimate or run | 2,000,000 |
+| Source blocks compared with a paragraph beyond that | 1,000, those holding its rarest words |
+
+A paragraph beyond the comparisons budget may miss a better passage. The estimate then says it is
+partial (`capped`, `capped_paragraphs`), and the run adds a warning.
+
 ## History and retention
 
 | Item | Kept |
@@ -112,3 +134,8 @@ them.
 | A completed job's captured original in staging | 7 days |
 | Find connections runs | The latest 20 |
 | Entries in a project's change log page | 1,000 |
+
+A version's diff in page history is compared line by line when each side has at most 5,000 lines
+and the changed parts of the two sides make at most 1,000,000 line pairs. A larger change is shown
+as one block: every line from the first to the last changed line, removed and added, with a note
+that says so.

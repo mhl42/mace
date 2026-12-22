@@ -1,5 +1,8 @@
+import difflib
 import io
 import sqlite3
+import threading
+import time
 import zipfile
 
 import pytest
@@ -220,3 +223,95 @@ def test_history_survives_restart(tmp_path, markdown):
         assert {c[1] for c in columns} >= {"seq", "project", "id", "revision", "data", "actor"}
     finally:
         reopened.close()
+
+
+SWAP_HEAD = "---\ntype: Concept\ntitle: Swapped\n---\n\n"
+
+
+def swapped_pages(lines):
+    numbers = [str(i) for i in range(lines)]
+    swapped = [numbers[i ^ 1] for i in range(lines)]
+    return SWAP_HEAD + "\n".join(numbers) + "\n", SWAP_HEAD + "\n".join(swapped) + "\n"
+
+
+def test_a_large_change_gets_a_simplified_diff_without_the_project_lock(store, project, monkeypatch):
+    # difflib takes quadratic time on many small changes; under the project lock it blocked every
+    # other request on the project. A large change is shown as one block, computed after the lock.
+    old, new = swapped_pages(12000)
+    first = store.write_page(project, "concepts/swapped", old, None, create=True)
+    store.write_page(project, "concepts/swapped", new, first["revision"])
+    seq = entries(store, project, "concepts/swapped")[0]["seq"]
+    compute = store_module.revision_diff
+    lock_free = []
+
+    def try_lock():
+        lock = store.lock(project)
+        lock_free.append(lock.acquire(timeout=1))
+        if lock_free[-1]:
+            lock.release()
+
+    def observed(*args):
+        other = threading.Thread(target=try_lock)
+        other.start()
+        other.join()
+        return compute(*args)
+
+    monkeypatch.setattr(store_module, "revision_diff", observed)
+    started = time.monotonic()
+    change = store.read_revision(project, "concepts/swapped", seq)
+    assert time.monotonic() - started < 2
+    assert lock_free == [True]
+    assert change["diff_simplified"] is True
+    lines = change["diff"].split("\n")
+    assert lines[:2] == ["--- before", "+++ this revision"] and lines[2].startswith("@@ -")
+    # Three lines of context before the change; the pages end with the change.
+    assert [line[:1] for line in lines[3:7]] == [" ", " ", " ", "-"] and len(lines) == 6 + 24000
+    removed = [line[1:] for line in lines[2:] if line.startswith("-")]
+    added = [line[1:] for line in lines[2:] if line.startswith("+")]
+    assert removed == [str(i) for i in range(12000)] and added == [str(i ^ 1) for i in range(12000)]
+
+
+def test_a_normal_diff_is_unchanged_and_not_simplified(store, project, markdown):
+    first = store.write_page(project, "concepts/launch", markdown, None, create=True)
+    edited = markdown.replace("Run the staging", "Always run the staging") + "More.\n"
+    second = store.write_page(project, "concepts/launch", edited, first["revision"])
+    items = entries(store, project)
+    change = store.read_revision(project, "concepts/launch", items[0]["seq"])
+    expected = difflib.unified_diff(
+        first["markdown"].splitlines(),
+        second["markdown"].splitlines(),
+        "before",
+        "this revision",
+        lineterm="",
+    )
+    assert change["diff"] == "\n".join(expected) and change["diff_simplified"] is False
+    # Swapped lines within the bounds still get difflib's diff.
+    old, new = swapped_pages(500)
+    assert store_module.revision_diff(old, new) == (
+        "\n".join(
+            difflib.unified_diff(old.splitlines(), new.splitlines(), "before", "this revision", lineterm="")
+        ),
+        False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("a\nb\nc\nd\ne\nf\ng\nh\n", "a\nb\nc\nd\nX\nf\ng\nh\n"),
+        ("a\nb\nc\n", "a\nb\nc\nd\ne\n"),
+        ("a\nb\nc\nd\n", "c\nd\n"),
+        ("", "one\ntwo\n"),
+        ("one\ntwo\n", ""),
+        ("one\n", "two\n"),
+        ("a\nb\nc\nd\ne\nf\ng\nh\ni\n", "a\nb\nc\nd\ne\nf\nX\nY\nh\ni\n"),
+    ],
+)
+def test_a_simplified_diff_of_one_change_matches_difflib(monkeypatch, old, new):
+    # Beyond the bounds, one changed region is written exactly as difflib would write it.
+    monkeypatch.setattr(store_module, "DIFF_LINES", 0)
+    expected = "\n".join(
+        difflib.unified_diff(old.splitlines(), new.splitlines(), "before", "this revision", lineterm="")
+    )
+    assert store_module.revision_diff(old, new) == (expected, True)
+    assert store_module.revision_diff(old, old) == ("", False)

@@ -6,14 +6,17 @@ import sqlite3
 import time
 
 import pytest
-from test_oauth import begin, exchange, register
+from test_oauth import approve, begin, exchange, refresh, register
 from test_oauth import call as mcp_call
+from workspace_fakes import WorkspaceProvider
 
-from mace import audit
+from mace import audit, okf
 from mace.auth import OWNER
 from mace.errors import MaceError
+from mace.oauth import OAuth
 from mace.service import RateLimiter
 from mace.store import Store
+from mace.workspace import Workspace
 
 CITED = (
     "---\ntype: Concept\ntitle: {title}\nsources:\n- resource: https://example.com/evidence\n---\n\n{body}\n"
@@ -197,6 +200,103 @@ def test_direct_publishing_never_skips_review_of_protected_pages(setup):
     )
 
 
+def test_a_proposal_holds_nothing_below_mace_that_the_agent_wrote(setup):
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    _, reader = connect(client, "Reader")
+    first = service.call("create_page", OWNER, project_id=project, concept_id="concepts/a", markdown=page())
+    # The review hides the `mace` block as bookkeeping: the owner would accept this text unseen.
+    hidden = "mace:\n  note: Text that no review shows.\n---\n\n"
+    proposal = service.call(
+        "update_page",
+        agent,
+        project_id=project,
+        concept_id="concepts/a",
+        markdown=page(body="Agent text.").replace("---\n\n", hidden, 1),
+        expected_revision=first["revision"],
+    )
+    assert "no review shows" not in review(client, project, proposal["id"])["items"][0]["after"]
+    accepted = client.post(f"/api/projects/{project}/jobs/{proposal['id']}/review", json={"accept": True})
+    assert accepted.status_code == 200, accepted.text
+    seen = service.call("read_page", reader, project_id=project, concept_id="concepts/a")
+    assert seen["body"].strip() == "Agent text." and "no review shows" not in seen["markdown"]
+    assert seen["metadata"]["mace"] == {"protected": True, "asserted_metadata": True}
+
+
+def test_a_waiting_proposal_of_an_earlier_version_publishes_nothing_below_mace_that_the_agent_wrote(setup):
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    first = service.call("create_page", OWNER, project_id=project, concept_id="concepts/a", markdown=page())
+    proposal = service.call(
+        "update_page",
+        agent,
+        project_id=project,
+        concept_id="concepts/a",
+        markdown=page(body="Agent text."),
+        expected_revision=first["revision"],
+    )
+    # An earlier version kept the agent's own keys below `mace`, and could store a `generated` of its own.
+    jobs = client.app.state.jobs
+    stored = jobs.get(project, proposal["id"], True)
+    item = stored["proposal"]["pages"][0]
+    forged = "generated:\n  by: mace/9.9\nmace:\n  note: Text that no review shows.\n  deprecated:\n"
+    forged += "    replaced_by: concepts/b\n    by: human:owner\n"
+    item["markdown"] = item["markdown"].replace("mace:\n", forged, 1)
+    # Nor did it mark its proposals as made under these rules.
+    stored.pop("mace_from_page", None)
+    jobs._save(stored)
+    after = review(client, project, proposal["id"])["items"][0]["after"]
+    assert "Agent text." in after and "no review shows" not in after and "mace/9.9" not in after
+    accepted = client.post(f"/api/projects/{project}/jobs/{proposal['id']}/review", json={"accept": True})
+    assert accepted.status_code == 200, accepted.text
+    seen = service.call("read_page", OWNER, project_id=project, concept_id="concepts/a")
+    assert seen["body"].strip() == "Agent text." and "generated" not in seen["metadata"]
+    assert seen["metadata"]["mace"] == {"protected": True, "asserted_metadata": True}
+
+
+def test_a_waiting_proposal_of_an_earlier_version_can_always_be_read_or_rejected(setup, monkeypatch):
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"])
+    jobs = client.app.state.jobs
+    ids = []
+    for cid in ("concepts/a", "concepts/b"):
+        first = service.call("create_page", OWNER, project_id=project, concept_id=cid, markdown=page())
+        args = {"project_id": project, "concept_id": cid, "expected_revision": first["revision"]}
+        ids.append(service.call("update_page", agent, **args, markdown=page(body="Agent text."))["id"])
+    assert "mace_from_page" not in service.call("get_job", agent, project_id=project, job_id=ids[0])
+
+    def unwritable(meta, body):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    # A page whose frontmatter the YAML writer cannot write again, such as one nested very deeply. A
+    # proposal made now is read as it is stored, without writing anything again.
+    monkeypatch.setattr(okf, "render", unwritable)
+    assert "Agent text." in review(client, project, ids[0])["items"][0]["after"]
+    # A proposal of an earlier version, with a key of the agent's below `mace`, is taken from the page
+    # again to be read or accepted: that is refused with an error that names the page. Rejecting it
+    # needs nothing of the page.
+    for job_id in ids:
+        stored = jobs.get(project, job_id, True)
+        stored.pop("mace_from_page", None)
+        item = stored["proposal"]["pages"][0]
+        note = "mace:\n  note: Text that no review shows.\n"
+        item["markdown"] = item["markdown"].replace("mace:\n", note, 1)
+        jobs._save(stored)
+    url = f"/api/projects/{project}/jobs/{ids[0]}/review"
+    shown = client.get(url)
+    assert shown.status_code == 400 and "concepts/a" in shown.json()["error"]["message"]
+    accepted = client.post(url, json={"accept": True})
+    assert accepted.status_code == 400 and "concepts/a" in accepted.json()["error"]["message"]
+    rejected = client.post(url, json={"accept": False})
+    assert rejected.status_code == 200, rejected.text
+    decided = client.post(
+        f"/api/projects/{project}/jobs/{ids[1]}/review/pages",
+        json={"decisions": [{"concept_id": "concepts/b", "decision": "reject"}]},
+    )
+    assert decided.status_code == 200, decided.text
+    assert [jobs.get(project, job_id)["state"] for job_id in ids] == [rejected.json()["state"]] * 2
+
+
 def test_move_and_delete_are_always_proposals(setup):
     client, service, project = setup
     _, agent = connect(client, capabilities=["pages"], direct_publish=True)
@@ -266,6 +366,56 @@ def test_move_and_delete_are_always_proposals(setup):
     assert "area/target.md" in linking["body"]
     moved = service.call("read_page", OWNER, project_id=project, concept_id="concepts/area/target")
     assert moved["body"] == target["body"]
+
+
+def test_an_accepted_move_keeps_the_protection_the_page_had(setup):
+    client, service, project = setup
+    _, agent = connect(client, capabilities=["pages"], direct_publish=True)
+    for name in ("owned", "kept"):
+        service.call("create_page", OWNER, project_id=project, concept_id=f"concepts/{name}", markdown=page())
+    service.call(
+        "create_page",
+        agent,
+        project_id=project,
+        concept_id="concepts/free",
+        markdown=page(),
+        idempotency_key="a",
+    )
+    moved = {}
+    for name in ("owned", "kept", "free"):
+        move = service.call(
+            "propose_page_move",
+            agent,
+            project_id=project,
+            concept_id=f"concepts/{name}",
+            new_concept_id=f"concepts/area/{name}",
+            reason="Group by area.",
+        )
+        url = f"/api/projects/{project}/jobs/{move['id']}/review"
+        if name == "kept":
+            # Accepted page by page, like the whole proposal.
+            decision = {"concept_id": f"concepts/area/{name}", "decision": "accept"}
+            accepted = client.post(url + "/pages", json={"decisions": [decision]})
+        else:
+            accepted = client.post(url, json={"accept": True})
+        assert accepted.status_code == 200 and accepted.json()["state"] == "completed", accepted.text
+        moved[name] = service.call("read_page", OWNER, project_id=project, concept_id=f"concepts/area/{name}")
+    # A move changes no text: it neither lifts the owner's protection nor protects the agent's page.
+    assert moved["owned"]["protected"] is True and moved["kept"]["protected"] is True
+    assert moved["free"]["protected"] is False
+    # So the owner's text under its new ID still cannot be replaced without review.
+    for name, state in (("owned", "needs_review"), ("free", "published")):
+        update = service.call(
+            "update_page",
+            agent,
+            project_id=project,
+            concept_id=f"concepts/area/{name}",
+            markdown=page(body="Changed by the agent."),
+            expected_revision=moved[name]["revision"],
+        )
+        assert update["state"] == state
+    owned = service.call("read_page", OWNER, project_id=project, concept_id="concepts/area/owned")
+    assert owned["body"].strip() == "Body."
 
 
 def test_sources_of_new_agent_pages_must_be_stored_or_urls(setup):
@@ -474,6 +624,158 @@ def test_every_tool_call_is_recorded_compactly_and_old_rows_expire(setup):
     assert audit.prune(store) == 1
 
 
+def test_a_row_keeps_an_id_whole_and_only_the_start_of_a_longer_argument(setup):
+    client, service, project = setup
+    created, agent = connect(client, capabilities=["vault"])
+    store = client.app.state.store
+
+    def newest():
+        return audit.listing(store, agent.id, limit=1)["items"][0]
+
+    # The longest page ID holds 240 characters. It is kept whole, and so is an argument of up to 300.
+    longest = "concepts/" + "a" * 231
+    for written in (longest, "/" + longest + ".md", "b" * 300):
+        refused(service, agent, "read_page", project_id=project, concept_id=written)
+        assert newest()["target"] == written
+    # One character more is no ID: the row keeps the start and says how long the value was.
+    refused(service, agent, "read_page", project_id=project, concept_id="c" * 301)
+    assert newest()["target"] == "c" * 300 + "\u2026 (301 characters)"
+    long = "x" * 100_000
+    cut = "x" * 300 + "\u2026 (100,000 characters)"
+    # A topic or a section is first put in the form its tool reads: the next test.
+    for key in [k for k in audit.TARGET_ARGS if k not in audit.NORMALIZED_ARGS]:
+        assert audit.tool_detail({key: long})[0] == cut
+    for key in [k for k in audit.DETAIL_ARGS if k not in audit.NORMALIZED_ARGS]:
+        assert audit.tool_detail({key: long})[1] == {key: cut}
+    # A number that a tool takes as a setting is kept; a larger one is named by its size.
+    assert audit.tool_detail({"max_tokens": 200_000, "section": 2**200})[1] == {
+        "max_tokens": 200_000,
+        "section": "(a number of 201 bits)",
+    }
+    # Refused calls are recorded too: every argument a row holds is cut, the project ID included.
+    names = [f"{i:02d}" + long for i in range(30)]
+    refused(service, agent, "read_page", project_id=project, concept_id=long, section=long)
+    refused(service, agent, "get_project", project_id=long)
+    refused(service, agent, "get_graph", project_id=project, around=long)
+    refused(service, agent, "request_vault_access", purpose="ID", fields=names, vault_name=long)
+    refused(
+        service,
+        agent,
+        "request_vault_import",
+        purpose="ID",
+        filename="id.pdf",
+        data_base64="QQ==",
+        fields=dict.fromkeys(reversed(names), "value"),
+    )
+    # The newest row of each tool.
+    rows = {r["action"]: r for r in reversed(audit.listing(store, agent.id)["items"])}
+    path = "x" * 100 + "\u2026" + "x" * 200 + " (100,000 characters)"
+    section = {"section": path, "normalized": ["section"]}
+    assert (rows["read_page"]["target"], rows["read_page"]["detail"]) == (cut, section)
+    assert rows["get_project"]["project_id"] == cut
+    assert rows["get_graph"]["detail"] == {"around": cut}
+    kept = [f"{i:02d}" + "x" * 298 + "\u2026 (100,002 characters)" for i in range(20)]
+    assert rows["request_vault_access"]["detail"] == {"vault_name": cut, "fields": kept}
+    assert rows["request_vault_import"]["detail"] == {"fields": kept}
+    # Over MCP, and when the rate limit refuses the call.
+    reply = mcp_call(client, created["token"], "get_topic", {"topic": long}).json()["result"]
+    assert reply["isError"] and (newest()["action"], newest()["target"]) == ("get_topic", "x" * 80)
+    service.limiter = RateLimiter(per_minute=1, burst=5)
+    codes = [refused(service, agent, "get_job", project_id=long, job_id=long).code for _ in range(6)]
+    assert codes == ["PROJECT_NOT_FOUND"] * 5 + ["RATE_LIMITED"]
+    assert (newest()["outcome"], newest()["project_id"], newest()["target"]) == ("RATE_LIMITED", cut, cut)
+    listed = client.get("/api/audit", params={"client_id": agent.id, "limit": 200}).json()["items"]
+    assert len(listed) == 17 and max(len(json.dumps(r)) for r in listed) < 10_000
+
+
+async def test_a_long_topic_or_section_is_logged_as_the_tool_reads_it(setup):
+    client, service, project = setup
+    # Two connected projects with pages of the same titles: the topics Alpha and Bravo.
+    other = client.post("/api/projects", json={"name": "Other"}).json()["id"]
+    for p in (project, other):
+        for title in ("Alpha", "Bravo"):
+            text = page(title, f"{title} is described here.")
+            service.call(
+                "create_page", OWNER, project_id=p, concept_id=f"concepts/{title.lower()}", markdown=text
+            )
+        client.patch(f"/api/projects/{p}", json={"connected": True})
+    service.workspace = Workspace(client.app.state.store, provider=WorkspaceProvider())
+    await service.workspace.run(service.workspace.start()["id"])
+    for proposed in service.workspace.connections(OWNER, "proposed"):
+        service.workspace.decide(proposed["id"], True)
+    text = page("Note", "# Note\n\n## Setup\n\nInstall it.\n\n## Saved\n\nKept here.")
+    service.call("create_page", OWNER, project_id=project, concept_id="concepts/note", markdown=text)
+    _, agent = connect(client)
+    store = client.app.state.store
+
+    def newest():
+        row = audit.listing(store, agent.id, limit=1)["items"][0]
+        return row["target"], row["detail"]
+
+    # Padding reads the same topic or section. A row keeps what the tool read, so the reads stay apart.
+    pad = " " * 400
+    for name in ("Alpha", "Bravo"):
+        assert service.call("get_topic", agent, topic=pad + name)["topic"] == name
+        assert newest() == (name.lower(), {"normalized": ["topic"]})
+        assert service.call("list_conflicts", agent, topic=pad + "\n" + name)["items"] == []
+        assert newest() == (name.lower(), {"normalized": ["topic"]})
+    for name in ("Setup", "Saved"):
+        read = service.call(
+            "read_page", agent, project_id=project, concept_id="concepts/note", section=pad + name
+        )
+        assert read["part"]["section"] == "Note > " + name
+        assert newest() == ("concepts/note", {"section": name.lower(), "normalized": ["section"]})
+    path = pad + "NOTE >  >\tsetup "
+    read = service.call("read_page", agent, project_id=project, concept_id="concepts/note", section=path)
+    assert newest()[1]["section"] == "note > setup" and read["part"]["section"] == "Note > Setup"
+    # A path still longer than MAX_TEXT keeps its start and its end, which name the section read.
+    heading = "Requirements for " + "very " * 60 + "long headings"
+    text = page("Long", f"# {heading}\n\n## Alpha\n\nFirst.\n\n## Bravo\n\nSecond.")
+    service.call("create_page", OWNER, project_id=project, concept_id="concepts/long", markdown=text)
+    for name in ("Alpha", "Bravo"):
+        path = f"{heading} > {name}"
+        read = service.call("read_page", agent, project_id=project, concept_id="concepts/long", section=path)
+        assert read["part"]["section"] == path and len(path) == 338
+        kept = path.lower()[:100] + "\u2026" + path.lower()[-200:] + " (338 characters)"
+        assert newest() == ("concepts/long", {"section": kept, "normalized": ["section"]})
+    refused(service, agent, "read_page", project_id=project, concept_id="concepts/note", section="Setup" * 80)
+    kept = "setup" * 20 + "\u2026" + "setup" * 40 + " (400 characters)"
+    assert newest()[1] == {"section": kept, "normalized": ["section"]}
+    # Up to MAX_TEXT characters a topic or section is kept as it was sent.
+    service.call("get_topic", agent, topic=" " * 295 + "Alpha")
+    assert newest() == (" " * 295 + "Alpha", {})
+
+
+def test_a_call_that_fails_unexpectedly_is_recorded_and_fails_as_before(setup, monkeypatch):
+    client, service, project = setup
+    created, agent = connect(client)
+    store = client.app.state.store
+    failure = OSError("[Errno 5] Input/output error: '/data/projects/x'")
+
+    def broken(*args, **kwargs):
+        raise failure
+
+    # The test breaks the store itself, so that it depends on no input that happens to crash a tool.
+    monkeypatch.setattr(store, "tags", broken)
+    with pytest.raises(OSError) as error:
+        service.call("list_tags", agent, project_id=project)
+    assert error.value is failure
+    reply = mcp_call(client, created["token"], "list_tags", {"project_id": project}).json()["result"]
+    assert reply["isError"] and reply["structuredContent"]["error"]["code"] == "INTERNAL_ERROR"
+    rows = audit.listing(store, agent.id)["items"]
+    assert [(r["action"], r["outcome"], r["project_id"]) for r in rows] == [
+        ("list_tags", "INTERNAL_ERROR", project),
+        ("list_tags", "INTERNAL_ERROR", project),
+        ("connection.create", "ok", None),
+    ]
+    # The row names the call and the outcome, never the cause.
+    assert "Errno" not in json.dumps(rows)
+    # The owner's calls are not recorded, and a failing one is not either.
+    with pytest.raises(OSError):
+        service.call("list_tags", OWNER, project_id=project)
+    assert len(audit.listing(store)["items"]) == 3
+
+
 def test_tokens_expire_and_old_tokens_never_do(client, tmp_path):
     created, _ = connect(client, expires_days=30)
     assert created["expires_at"]
@@ -497,6 +799,68 @@ def test_tokens_expire_and_old_tokens_never_do(client, tmp_path):
         json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
     )
     assert response.status_code == 401
+
+
+def vault_grant(client):
+    """An OAuth client that asked for every scope and was approved ingest, pages and vault."""
+    app = register(client)
+    request_id = begin(client, app, scope="mace:read mace:write mace:vault")
+    granted = client.post(
+        "/api/oauth/requests/" + request_id,
+        json={"allow": True, "capabilities": ["ingest", "pages", "vault"]},
+    ).json()
+    code = granted["redirect_uri"].split("code=")[1].split("&")[0]
+    return app, exchange(client, app, code).json()
+
+
+def vault_result(client, token):
+    return mcp_call(client, token, "request_vault_access", {"purpose": "ID", "fields": ["number"]}).json()[
+        "result"
+    ]
+
+
+def test_a_token_refreshed_without_the_vault_scope_cannot_use_the_vault(client):
+    app, tokens = vault_grant(client)
+    assert not vault_result(client, tokens["access_token"]).get("isError")
+    narrowed = refresh(client, app, tokens["refresh_token"], scope="mace:read").json()
+    assert narrowed["scope"] == "mace:read"
+    result = vault_result(client, narrowed["access_token"])
+    assert result["isError"] and "FORBIDDEN" in result["content"][0]["text"], result
+    # A later refresh that names no scope keeps the narrowed scope, and so stays without the vault.
+    again = refresh(client, app, narrowed["refresh_token"]).json()
+    assert again["scope"] == "mace:read"
+    assert vault_result(client, again["access_token"])["isError"]
+
+
+def test_a_grant_from_before_the_vault_scope_keeps_the_vault(client):
+    # Grants made before mace:vault existed carry no scope record, and the migration gave their
+    # connections vault; their tokens never name mace:vault.
+    app = register(client)
+    tokens = exchange(client, app, approve(client, begin(client, app), writable=True)).json()
+    with client.app.state.store.sql() as db:
+        db.execute("UPDATE oauth_grants SET scopes=NULL")
+        db.execute(
+            "UPDATE clients SET capabilities=? WHERE id LIKE 'oauth-%'", ('["ingest","pages","vault"]',)
+        )
+    assert not vault_result(client, tokens["access_token"]).get("isError")
+    narrowed = refresh(client, app, tokens["refresh_token"], scope="mace:read").json()
+    assert not vault_result(client, narrowed["access_token"]).get("isError")
+
+
+def test_grants_from_before_the_scope_record_are_backfilled_from_their_tokens(client):
+    app, tokens = vault_grant(client)
+    store = client.app.state.store
+    with store.sql() as db:
+        db.execute("ALTER TABLE oauth_grants DROP COLUMN scopes")
+    OAuth(store, client.app.state.credentials, client.app.state.oauth.origin)
+    with store.sql() as db:
+        assert json.loads(db.execute("SELECT scopes FROM oauth_grants").fetchone()[0]) == [
+            "mace:read",
+            "mace:write",
+            "mace:vault",
+        ]
+    narrowed = refresh(client, app, tokens["refresh_token"], scope="mace:read").json()
+    assert vault_result(client, narrowed["access_token"])["isError"]
 
 
 def test_connections_from_before_capabilities_keep_what_they_could_do(tmp_path):
@@ -572,6 +936,34 @@ def test_agent_calls_are_rate_limited_with_heavier_calls_costing_more(setup):
     # The owner is never limited.
     for _ in range(10):
         service.call("list_projects", OWNER)
+
+
+def test_calls_refused_by_the_rate_limit_add_one_row_a_minute(setup):
+    client, service, project = setup
+    _, agent = connect(client)
+    _, other = connect(client, "Other")
+    store = client.app.state.store
+    service.limiter = RateLimiter(per_minute=1, burst=5)
+
+    def outcomes(principal):
+        return [r["outcome"] for r in audit.listing(store, principal.id)["items"]]
+
+    for principal in (agent, other):
+        for _ in range(5):
+            service.call("list_projects", principal)
+    # Fifty calls beyond the limit: each is answered as before, and the first one is recorded.
+    errors = [refused(service, agent, "get_project", project_id=project) for _ in range(50)]
+    assert {(e.code, e.status) for e in errors} == {("RATE_LIMITED", 429)}
+    assert outcomes(agent) == ["RATE_LIMITED"] + ["ok"] * 6
+    # Every connection has a row of its own.
+    for _ in range(2):
+        refused(service, other, "list_projects")
+    assert outcomes(other) == ["RATE_LIMITED"] + ["ok"] * 6
+    # A minute later the next refused call of the connection is recorded again.
+    service.limiter.logged[agent.id] -= 60
+    for _ in range(3):
+        refused(service, agent, "list_projects")
+    assert outcomes(agent) == ["RATE_LIMITED"] * 2 + ["ok"] * 6
 
 
 def test_content_results_are_labelled_untrusted(setup):

@@ -22,7 +22,7 @@ def test_registration_limit_answers_with_a_registration_error(client):
             [(f"filler-{i}", "{}", int(time.time())) for i in range(MAX_CLIENTS)],
         )
         db.executemany(
-            "INSERT INTO oauth_grants VALUES (?,?,?)",
+            "INSERT INTO oauth_grants(id,client,resource) VALUES (?,?,?)",
             [(f"grant-{i}", f"filler-{i}", RESOURCE) for i in range(MAX_CLIENTS)],
         )
     refused = client.post(

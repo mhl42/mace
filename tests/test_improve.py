@@ -444,3 +444,34 @@ async def test_reorganising_moves_a_protected_flat_page_into_a_new_topic_folder_
     assert gone.status_code == 404
     overview = client.get(f"/api/projects/{pid}/page", params={"concept_id": "concepts/overview"}).json()
     assert "/concepts/oss/mace/agent-connections.md" in overview["markdown"]
+
+
+@pytest.mark.parametrize("protected", [True, False])
+async def test_a_page_that_reorganising_moves_stays_as_protected_as_it_was(paired, protected):
+    client, app = paired
+    app.state.jobs.provider = Organiser()
+    pid = project(client)
+    write(client, pid, "concepts/mace-agent-connections", "Agents connect over MCP.")
+    page = client.get(f"/api/projects/{pid}/page", params={"concept_id": "concepts/mace-agent-connections"})
+    state = client.post(
+        f"/api/projects/{pid}/protection",
+        json={
+            "concept_id": "concepts/mace-agent-connections",
+            "expected_revision": page.json()["revision"],
+            "protected": protected,
+        },
+    )
+    assert state.status_code == 200 and state.json()["protected"] is protected, state.text
+
+    batch = client.post(
+        f"/api/projects/{pid}/improve", json={"scope": "folders", "folders": ["concepts"], "confirm": True}
+    ).json()
+    [job_id] = batch["job_ids"]
+    await app.state.jobs.run(pid, job_id)
+    accepted = client.post(f"/api/projects/{pid}/jobs/{job_id}/review", json={"accept": True})
+    assert accepted.status_code == 200, accepted.text
+    moved = client.get(
+        f"/api/projects/{pid}/page", params={"concept_id": "concepts/oss/mace/agent-connections"}
+    ).json()
+    # Accepting the move as written neither lifts the owner's protection nor protects the page.
+    assert moved["protected"] is protected

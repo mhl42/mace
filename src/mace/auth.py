@@ -126,11 +126,15 @@ def touch(store, client_id):
         )
 
 
-def principal_of(row, scopes=None):
-    """The principal of a connection's row. OAuth `scopes` further limit what the grant allows."""
+def principal_of(row, scopes=None, granted=None):
+    """The principal of a connection's row. OAuth `scopes` further limit what the grant allows.
+    `granted` is the scopes the OAuth grant was approved with, or None for a grant from before
+    mace:vault existed: those keep vault, which the migration gave them without the scope."""
     caps = set(json.loads(row["capabilities"] or "[]"))
     if scopes is not None and "mace:write" not in scopes:
         caps -= WRITE_CAPABILITIES
+    if scopes is not None and granted is not None and "mace:vault" not in scopes:
+        caps.discard("vault")
     return Principal(
         row["id"],
         "agent:" + row["id"],

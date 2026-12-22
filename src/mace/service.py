@@ -53,6 +53,7 @@ class RateLimiter:
         per_minute = per_minute or AGENT_CALLS_PER_MINUTE
         self.per_minute, self.rate, self.burst = per_minute, per_minute / 60, burst or AGENT_CALL_BURST
         self.buckets = {}
+        self.logged = {}
         self.lock = threading.Lock()
 
     def take(self, key, weight=1):
@@ -73,6 +74,16 @@ class RateLimiter:
                 )
             self.buckets[key] = (tokens - weight, moment)
 
+    def log_refusal(self, key):
+        """Whether a refused call gets a row in the audit log: the first of a connection, then one a
+        minute. A connection that keeps calling beyond its limit cannot fill the log."""
+        with self.lock:
+            moment = time.monotonic()
+            if key in self.logged and moment - self.logged[key] < 60:
+                return False
+            self.logged[key] = moment
+            return True
+
 
 def weight(name, args):
     """How many calls a tool call counts as: large context packs and whole graphs cost more."""
@@ -92,6 +103,12 @@ def weight(name, args):
 UPLOAD_SECONDS = 15 * 60
 # Links not yet used that one connection may hold at a time.
 UPLOADS_PER_CLIENT = 20
+# The answer to a link that is unknown, already used or expired.
+UPLOAD_NOT_FOUND = (
+    "UPLOAD_NOT_FOUND",
+    "This upload link is unknown, already used or expired. Ask for a new one with create_upload.",
+    404,
+)
 
 
 class Uploads:
@@ -122,6 +139,33 @@ class Uploads:
                 "expires": moment + UPLOAD_SECONDS,
             }
         return token, moment + UPLOAD_SECONDS
+
+    def claim(self, token):
+        """The ticket of an unused, unexpired link that no other request is reading a file for, now
+        marked as being read; None otherwise. An expired link is removed, as redeem would remove it."""
+        if len(token) > 200:
+            return None
+        key = self.key(token)
+        with self.lock:
+            ticket = self.tickets.get(key)
+            if ticket and ticket["expires"] <= time.time():
+                del self.tickets[key]
+                return None
+            if ticket is None or ticket.get("reading"):
+                return None
+            ticket["reading"] = True
+            return dict(ticket)
+
+    def release(self, token):
+        """Let a link that was claimed but not spent be used again, as after a request that failed."""
+        with self.lock:
+            ticket = self.tickets.get(self.key(token)) if len(token) <= 200 else None
+            if ticket:
+                ticket["reading"] = False
+
+    def drop(self, token):
+        with self.lock:
+            self.tickets.pop(self.key(token), None)
 
     def redeem(self, token):
         """The ticket of a link, removed so that it works only once; None if unknown or expired."""
@@ -154,7 +198,12 @@ class Service:
             self.limiter.take(principal.id, weight(name, args))
             result = self._call(name, principal, dict(args))
         except MaceError as exc:
-            self._record(principal, name, project_id, target, exc.code, detail)
+            if exc.code != "RATE_LIMITED" or self.limiter.log_refusal(principal.id):
+                self._record(principal, name, project_id, target, exc.code, detail)
+            raise
+        except Exception:
+            # An unexpected failure is a call too. The adapter answers INTERNAL_ERROR and logs the cause.
+            self._record(principal, name, project_id, target, "INTERNAL_ERROR", detail)
             raise
         if isinstance(result, dict) and result.get("kind") == "agent_edit":
             # The call became a proposal: the log names it.
@@ -170,7 +219,7 @@ class Service:
             client_id=principal.id,
             actor=principal.label,
             label=principal.name or None,
-            project_id=project_id if isinstance(project_id, str) else None,
+            project_id=audit.clip(project_id) if isinstance(project_id, str) else None,
             target=target,
             outcome=outcome,
             detail=detail,
@@ -324,24 +373,34 @@ class Service:
             "answer is the queued job: poll get_job with its job_id. The link works once.",
         }
 
+    def check_upload(self, token):
+        """Refuse a link before its file is read: unknown, expired, being read by another request, or
+        made by a connection that is revoked now. A good link is claimed until it is spent or released,
+        so concurrent requests cannot each have a file read for one link."""
+        ticket = self.uploads.claim(token)
+        if ticket is None:
+            raise MaceError(*UPLOAD_NOT_FOUND)
+        if not ticket["owner"] and self._live_client(ticket["client_id"]) is None:
+            self.uploads.drop(token)
+            raise MaceError("AUTH_REQUIRED", "The connection that made this link was revoked.", 401)
+
+    def _live_client(self, client_id):
+        with self.store.sql() as db:
+            return db.execute(
+                "SELECT * FROM clients WHERE id=? AND revoked=0 AND (expires IS NULL OR expires>?)",
+                (client_id, time.time()),
+            ).fetchone()
+
     def redeem_upload(self, token, data):
         """Queue a file sent to a one-time link, as the connection that asked for the link."""
         ticket = self.uploads.redeem(token)
         if ticket is None:
-            raise MaceError(
-                "UPLOAD_NOT_FOUND",
-                "This upload link is unknown, already used or expired. Ask for a new one with create_upload.",
-                404,
-            )
+            raise MaceError(*UPLOAD_NOT_FOUND)
         if ticket["owner"]:
             principal = OWNER
         else:
             # The connection as it is now: a revoked one, or one that lost ingest, is refused.
-            with self.store.sql() as db:
-                row = db.execute(
-                    "SELECT * FROM clients WHERE id=? AND revoked=0 AND (expires IS NULL OR expires>?)",
-                    (ticket["client_id"], time.time()),
-                ).fetchone()
+            row = self._live_client(ticket["client_id"])
             if not row:
                 raise MaceError("AUTH_REQUIRED", "The connection that made this link was revoked.", 401)
             principal = principal_of(row)
@@ -377,7 +436,7 @@ class Service:
                 revision=page["revision"],
             )
         operations = [op if isinstance(op, dict) else op.model_dump() for op in args["operations"]]
-        markdown, stats = patch.apply(page["markdown"], operations)
+        markdown = patch.apply(page["markdown"], operations)
         write = {
             "project_id": project_id,
             "concept_id": concept_id,
@@ -388,7 +447,8 @@ class Service:
             result = self._agent_write("update_page", principal, write)
         else:
             result = self.store.write_page(actor=principal.label, create=False, **write)
-        return {**result, "patch": stats}
+        # Counted last: a call that the write refuses has not paid for the comparison.
+        return {**result, "patch": patch.changes(page["markdown"], markdown)}
 
     def _agent_write(self, name, principal, args):
         """An agent's page write: a proposal for the owner's review, unless the owner lets this
@@ -467,7 +527,7 @@ class Service:
             return self.store.source_exists(project_id, source_id)
         if not isinstance(resource, str):
             return False
-        if re.fullmatch(r"https?://[^\s/]+\S*", resource):
+        if re.fullmatch(r"https?://[^\s/]\S*", resource):
             return True
         match = re.fullmatch(r"/?references/([^/]+)/[^/]+\.md", resource) or re.fullmatch(
             r"src-[0-9a-f]{24}", resource

@@ -348,7 +348,7 @@ OUTPUT = {
         items=arr(
             obj(
                 ["seq", "concept_id", "title", "change", "at", "actor"],
-                seq=INT,
+                seq={"type": "integer", "description": "The change's position among this project's changes."},
                 concept_id=STR,
                 title=STR,
                 change={"type": "string", "enum": ["created", "changed", "deleted"]},
@@ -359,7 +359,10 @@ OUTPUT = {
                 revision=NSTR,
             )
         ),
-        next={"type": "string", "description": "Pass as since next time: changes after this one."},
+        next={
+            "type": "string",
+            "description": "An opaque cursor for this project. Pass as since next time: changes after this one.",
+        },
         more=BOOL,
         waiting=arr(
             obj(["id", "title", "pages"], id=STR, title=STR, pages=arr(STR), proposed_by=STR, created_at=STR)

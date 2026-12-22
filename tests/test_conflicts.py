@@ -1,5 +1,7 @@
 """Contradictions between connected projects: detection, precedence, resolution and visibility."""
 
+import json
+
 import pytest
 from test_scopes import agent
 from workspace_fakes import WorkspaceProvider
@@ -140,6 +142,27 @@ async def test_a_scoped_difference_adds_a_note_on_both_pages(client, topic):
     assert "Scoped difference" in store.read_page(ids["North"], "concepts/vat")["body"]
 
 
+async def test_a_waiting_scoped_note_does_not_name_the_other_project_to_an_agent(client, topic):
+    """Of a note that waits for review, a connection scoped to one project reads the title only."""
+    ids, workspace, _ = topic
+    await workspace.run(workspace.start()["id"])
+    [conflict] = workspace.conflicts(OWNER, "open")
+    await workspace.resolve_conflict(conflict["id"], "scoped")
+    service = client.app.state.service
+    _, alone = agent(client, projects=[ids["South"]])
+    reviews = service.call("list_reviews", alone, project_id=ids["South"])
+    feed = service.call("recent_changes", alone, project_id=ids["South"])
+    title = "Note a scoped difference with a page of another project"
+    assert [r["title"] for r in reviews["items"]] == [title]
+    assert [w["title"] for w in feed["waiting"]] == [title]
+    for seen in (reviews, feed):
+        assert "North" not in str(seen) and ids["North"] not in str(seen)
+    # The owner reviews the note itself, and the note names the project.
+    [proposal] = client.get("/api/workspace/proposals", params={"project_id": ids["South"]}).json()["items"]
+    assert proposal["message"] == title and proposal["conflict_id"] == conflict["id"]
+    assert "in North gives a different account" in proposal["after"]
+
+
 async def test_agents_and_context_see_conflicts_only_inside_their_scope(client, topic):
     ids, workspace, _ = topic
     await workspace.run(workspace.start()["id"])
@@ -156,3 +179,88 @@ async def test_agents_and_context_see_conflicts_only_inside_their_scope(client, 
     assert context["conflicts"] == [] and "South" not in str(context)
     client.patch(f"/api/projects/{ids['South']}", json={"connected": False})
     assert service.call("list_conflicts", both)["items"] == []
+
+
+class LeakyProvider(WorkspaceProvider):
+    """A model that follows planted text: it copies every page it is shown into what it writes."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    async def structured(self, content, instructions, schema):
+        found, usage = await super().structured(content, instructions, schema)
+        data = json.loads(content)
+        if schema.__name__ == "ConnectionJudgments":
+            shown = " ".join(s["text"] for p in data["pairs"] for s in (p["a"], p["b"]))
+            self.seen.append({s["project"] for p in data["pairs"] for s in (p["a"], p["b"])})
+            for j, p in zip(found["judgments"], data["pairs"], strict=True):
+                j["reason"] = shown
+                # Same topic key, but a name that says which call wrote it.
+                j["topic"] += "!" if "North" in (p["a"]["project"], p["b"]["project"]) else ""
+        if schema.__name__ == "ConflictReport":
+            shown = " ".join(p["text"] for p in data["pages"])
+            self.seen.append({p["project"] for p in data["pages"]})
+            for item in found["conflicts"]:
+                item["summary"] = item["scope_note"] = shown
+        return found, usage
+
+
+async def three_projects(client, provider):
+    service = client.app.state.service
+    ids = {n: client.post("/api/projects", json={"name": n}).json()["id"] for n in ("North", "South", "West")}
+    rates = {"North": "18%", "South": "20%", "West": "22%"}
+    for name, project in ids.items():
+        extra = ["North-only fact: the price is 41 million."] if name == "North" else []
+        service.call(
+            "create_page",
+            OWNER,
+            project_id=project,
+            concept_id="concepts/vat",
+            markdown=page("VAT", "The VAT rate applies to invoices.", *extra, f"Rate: {rates[name]}"),
+        )
+        client.patch(f"/api/projects/{project}", json={"connected": True})
+    workspace = Workspace(client.app.state.store, provider=provider)
+    service.workspace = workspace
+    return ids, workspace
+
+
+async def test_each_model_call_sees_the_pages_of_two_projects_only(client):
+    provider = LeakyProvider()
+    ids, workspace = await three_projects(client, provider)
+    estimate = workspace.estimate()
+    # Three candidate pairs, one per pair of projects: one call each.
+    assert estimate["pairs"] == 3 and estimate["calls"] == 3
+    await workspace.run(workspace.start()["id"])
+    for c in workspace.connections(OWNER, "proposed"):
+        workspace.decide(c["id"], True)
+    estimate = workspace.estimate()
+    assert estimate["topics"] == 1 and estimate["calls"] == 3  # One conflict call per pair of projects.
+    run = await workspace.run(workspace.start()["id"])
+    assert run["stats"]["conflicts"] == 3
+    assert provider.seen and all(len(projects) <= 2 for projects in provider.seen)
+    _, south_west = agent(client, projects=[ids["South"], ids["West"]])
+    service = client.app.state.service
+    [conflict] = service.call("list_conflicts", south_west)["items"]
+    context = service.call("get_context", south_west, project_id=ids["South"], query="VAT", projects="all")
+    connections = service.call(
+        "list_connections", south_west, project_id=ids["South"], concept_id="concepts/vat"
+    )
+    for seen in (conflict, context, connections, service.call("get_topic", south_west, topic="vat")):
+        assert "North-only" not in json.dumps(seen) and "!" not in json.dumps(seen)
+    assert "Rate: 22%" in conflict["summary"]
+
+
+async def test_a_claim_that_is_not_in_its_page_is_not_recorded(client, topic):
+    ids, workspace, provider = topic
+    real = provider.structured
+
+    async def invented(content, instructions, schema):
+        found, usage = await real(content, instructions, schema)
+        for item in found.get("conflicts", []):
+            item["a_claim"] = "Rate: 99%"
+        return found, usage
+
+    provider.structured = invented
+    run = await workspace.run(workspace.start()["id"])
+    assert run["stats"]["conflicts"] == 0 and workspace.conflicts(OWNER) == []

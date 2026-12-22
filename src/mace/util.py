@@ -10,6 +10,20 @@ from urllib.parse import quote
 from .errors import MaceError
 
 
+def plain_line(text, limit=None):
+    """Text as one plain line: no control, format or bidirectional characters, whitespace collapsed,
+    and at most `limit` characters, the last of them an ellipsis when it was cut."""
+    kept = "".join(
+        " " if c.isspace() else c
+        for c in str(text)
+        if c.isspace() or unicodedata.category(c) not in ("Cc", "Cf")
+    )
+    line = " ".join(kept.split())
+    if limit is not None and len(line) > limit:
+        line = line[: limit - 1].rstrip() + "…"
+    return line
+
+
 def now():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -53,6 +67,8 @@ def safe_path(root: Path, relative: str):
         or "\\" in relative
         or "\x00" in relative
         or any(x in {"", ".", ".."} for x in relative.split("/"))
+        # No file system holds a name of more than 255 bytes: such a path names no file.
+        or any(len(x.encode("utf-8", "surrogatepass")) > 255 for x in relative.split("/"))
     ):
         raise MaceError("VALIDATION_ERROR", "Invalid relative path.")
     target = root
@@ -153,8 +169,11 @@ def one_line(text: str):
 
 def link_text(text: str):
     """Text that stands inside or beside a generated link: one line, and no brackets, so that
-    it cannot open or close a link of its own."""
-    return one_line(text.replace("[", "").replace("]", ""))
+    it cannot open or close a link of its own. A "<" is escaped, so that it cannot start an
+    autolink such as <https://example.com>, and so is a backslash, so that the text cannot
+    cancel that escape or escape the bracket that closes the link. Rendered, the escapes do
+    not show."""
+    return one_line(text.replace("[", "").replace("]", "").replace("\\", "\\\\").replace("<", "\\<"))
 
 
 def page_link(concept_id: str):
@@ -174,6 +193,10 @@ def page_link(concept_id: str):
     )
 
 
+# File names that MACE writes in folders of a bundle (the generated indexes and the log), in any case.
+GENERATED_NAMES = ("index.md", "log.md")
+
+
 def check_layout(root: Path, changes):
     """Refuse a change set that the filesystem cannot hold. Call before the commit point.
 
@@ -184,6 +207,11 @@ def check_layout(root: Path, changes):
     for rel in changes:
         names = rel.split("/")
         parents = ["/".join(names[:i]) for i in range(1, len(names))]
+        if any(name.casefold() in GENERATED_NAMES for name in names[:-1]):
+            raise MaceError(
+                "VALIDATION_ERROR",
+                f"{rel}: a folder cannot be named index.md or log.md; MACE writes files of these names.",
+            )
         try:
             fits = all(len(name.encode()) <= NAME_BYTES for name in names)
             # A file that is already there shows that this filesystem holds its path.
@@ -197,7 +225,7 @@ def check_layout(root: Path, changes):
         ):
             raise MaceError(
                 "VALIDATION_ERROR",
-                "A path is too long, or it collides with a file or a folder of this project.",
+                f"{rel}: the path is too long, or it collides with a file or a folder of this project.",
             )
 
 

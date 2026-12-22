@@ -21,7 +21,7 @@ from .errors import MaceError
 from .jobs import _check_model, _norm, _using
 from .provider import with_guidance
 from .store import SNAPSHOT_KIND, knowledge_page, query_words, topic_folder
-from .util import atomic_write, digest, dumps, now, token_count
+from .util import atomic_write, digest, dumps, link_text, now, token_count
 
 KIND = "find_evidence"
 TITLE = "Find evidence · {name}"
@@ -29,6 +29,12 @@ TITLE = "Find evidence · {name}"
 PASSAGES_PER_PARAGRAPH = 3
 SOURCES_PER_PARAGRAPH = 8
 PASSAGE_CHARS = 1200
+# Paragraph and source-block comparisons in one estimate or run. A paragraph whose comparison would go
+# beyond what is left is compared only with candidate blocks: those holding its rarest words, at most
+# CANDIDATE_BLOCKS per paragraph. Such a paragraph's passages may miss a better block; the estimate
+# and the run say how many paragraphs were compared this way.
+COMPARISONS = 2_000_000
+CANDIDATE_BLOCKS = 1000
 # Paragraphs per model call, and the output tokens each paragraph's answer may take.
 MAX_PARAGRAPHS_PER_CALL = 40
 OUTPUT_PER_PARAGRAPH = 250
@@ -193,7 +199,9 @@ class Library:
             if source.get("kind") != SNAPSHOT_KIND
         }
         self.by_source = {sid: page_id for page_id, (sid, _, _) in self.captures.items()}
-        self.texts, self.squashed, self.blocks = {}, {}, {}
+        self.texts, self.squashed, self.blocks, self.postings = {}, {}, {}, {}
+        # Comparisons made so far, and paragraphs compared only with candidate blocks.
+        self.compared, self.capped = 0, 0
 
     def text(self, source_id):
         """The extracted text of a source's latest capture, or "" when it is not in the library."""
@@ -234,6 +242,25 @@ class Library:
             self.blocks[source_id] = found
         return self.blocks[source_id]
 
+    def _candidates(self, source_id, wanted, sources):
+        """Indexes of a source's blocks that hold the rarest of `wanted`, in order, a bounded number."""
+        if source_id not in self.postings:
+            # For each word, the indexes of the blocks that hold it: built once, in linear time.
+            postings = {}
+            for n, (_, _, _, present) in enumerate(self.sections(source_id)):
+                for word in present:
+                    postings.setdefault(word, []).append(n)
+            self.postings[source_id] = postings
+        index = self.postings[source_id]
+        limit = max(1, CANDIDATE_BLOCKS // sources)
+        found = set()
+        for word in sorted(wanted, key=lambda w: (len(index.get(w, ())), w)):
+            for n in index.get(word, ()):
+                found.add(n)
+                if len(found) >= limit:
+                    return sorted(found)
+        return sorted(found)
+
     def passages(self, text):
         """The passages of the sources that best share a paragraph's words, best first, at most a few."""
         words = _words(text)
@@ -255,9 +282,17 @@ class Library:
         needed = min(2, len(words))
         scored = []
         wanted = set(words)
-        for rank, page_id in enumerate(hits):
-            sid, title, _ = self.captures[page_id]
-            for section, index, block, present in self.sections(sid):
+        sources = [(rank, *self.captures[page_id][:2]) for rank, page_id in enumerate(hits)]
+        blocks = sum(len(self.sections(sid)) for _, sid, _ in sources)
+        exact = self.compared + blocks <= COMPARISONS
+        if exact:
+            self.compared += blocks
+        else:
+            self.capped += 1
+        for rank, sid, title in sources:
+            sections = self.sections(sid)
+            chosen = sections if exact else [sections[i] for i in self._candidates(sid, wanted, len(sources))]
+            for section, index, block, present in chosen:
                 score = len(wanted & present)
                 if score >= needed:
                     scored.append((-score, rank, len(scored), sid, title, section, index, block))
@@ -286,15 +321,23 @@ def _window(block, words):
     return ("\u2026" if start else "") + text + ("\u2026" if start + PASSAGE_CHARS < len(block) else "")
 
 
-def plan(jobs, project_id, concept_ids, guidance=()):
-    """Paragraphs to check and the model calls they take, without a model.
+def collect(store, project_id, concept_ids):
+    """What a plan reads under the project lock: the uncited paragraphs and the project's sources.
+
+    The comparison of paragraphs with passages happens in plan(), after the lock is released, so that
+    other requests on the project do not wait for it. Source captures do not change once written.
+    """
+    return uncited_paragraphs(store, project_id, concept_ids), Library(store, project_id)
+
+
+def plan(jobs, collected, guidance=()):
+    """Paragraphs to check and the model calls they take, without a model, from collect().
 
     Returns {pages, items: [{id, concept_id, start, end, text, passages}], calls: [[item ids]],
-    unsearched: [item ids without passages], too_large: [item ids]}.
+    unsearched: [item ids without passages], too_large: [item ids], capped: paragraphs compared only
+    with candidate blocks}.
     """
-    store = jobs.store
-    pages = uncited_paragraphs(store, project_id, concept_ids)
-    library = Library(store, project_id)
+    pages, library = collected
     budget = jobs._input_budget() - token_count(with_guidance(INSTRUCTIONS, list(guidance))) - ENVELOPE_BYTES
     per_call = max(1, min(MAX_PARAGRAPHS_PER_CALL, jobs._output_budget() // OUTPUT_PER_PARAGRAPH))
     items, unsearched, too_large, calls = [], [], [], []
@@ -337,6 +380,7 @@ def plan(jobs, project_id, concept_ids, guidance=()):
         "calls": calls,
         "unsearched": unsearched,
         "too_large": too_large,
+        "capped": library.capped,
         "library": library,
         "budget": budget,
     }
@@ -363,12 +407,13 @@ def estimate(jobs, project_id, scope="all", folders=None, concept_id=None, model
     """What finding evidence would send, without starting anything or calling a model."""
     model = _check_model(model)
     store = jobs.store
-    with store.lock(project_id):
-        store.project(project_id)
-        with _using(model):
+    with _using(model):
+        with store.lock(project_id):
+            store.project(project_id)
             settings = jobs.provider.credentials.settings() if hasattr(jobs.provider, "credentials") else None
             title, target, ids = _target(project_id, store, scope, folders, concept_id)
-            planned = plan(jobs, project_id, ids)
+            collected = collect(store, project_id, ids)
+        planned = plan(jobs, collected)
     by_id = {i["id"]: i for i in planned["items"]}
     input_bytes = sum(
         token_count(INSTRUCTIONS) + ENVELOPE_BYTES + token_count(_payload([by_id[i] for i in call]))
@@ -386,6 +431,9 @@ def estimate(jobs, project_id, scope="all", folders=None, concept_id=None, model
         "searched": len(planned["items"]) - len(planned["unsearched"]) - len(planned["too_large"]),
         "without_passages": len(planned["unsearched"]),
         "too_large": [by_id[i]["concept_id"] for i in planned["too_large"]],
+        # Paragraphs compared only with candidate blocks of their sources, beyond COMPARISONS.
+        "capped": planned["capped"] > 0,
+        "capped_paragraphs": planned["capped"],
         "model_calls": calls,
         "input_bytes": input_bytes,
         "approx_input_tokens": -(-input_bytes // 4),
@@ -398,6 +446,13 @@ def estimate(jobs, project_id, scope="all", folders=None, concept_id=None, model
             "only footnote citations for paragraphs a passage supports; it never changes wording, moves, "
             "renames or merges pages. The proposal waits for your review. Input is counted in byte-v1 tokens "
             "(UTF-8 bytes); approx_input_tokens assumes about four bytes per model token."
+            + (
+                f" This estimate is partial: {planned['capped']} paragraphs were compared only with the source "
+                "blocks that hold their rarest words, because comparing them with every block would take too "
+                "long; their passages, and so the calls and input, may differ."
+                if planned["capped"]
+                else ""
+            )
         ),
     }
 
@@ -586,7 +641,9 @@ def build(store, project_id, planned, findings):
         definitions = {}
         for sid in dict.fromkeys(s for _, _, s in paragraphs):
             _, title, resource = library.captures[library.by_source[sid]]
-            definitions[sid] = f"[{title}]({resource})"
+            # The title is a file name, or what an agent passed to ingest_text. Without brackets
+            # it cannot close the link and open one of its own.
+            definitions[sid] = f"[{link_text(title)}]({resource})"
             if sid not in known:
                 sources.append({"id": sid, "resource": resource, "title": title})
         new_body = cite(body, paragraphs, definitions)
@@ -643,7 +700,8 @@ async def run(jobs, job, stage):
         def prepare():
             with jobs.store.lock(project_id):
                 _, _, ids = _target(project_id, jobs.store, **_target_args(job["target"]))
-                return plan(jobs, project_id, ids, guidance)
+                collected = collect(jobs.store, project_id, ids)
+            return plan(jobs, collected, guidance)
 
         planned = await blocking(prepare)
         if not planned["items"]:
@@ -669,13 +727,27 @@ async def run(jobs, job, stage):
                     findings[f["paragraph_id"]] = f
         pages, results = await blocking(build, jobs.store, project_id, planned, findings)
         proposal = {"pages": pages, "retired": [], "warnings": [], "needs_review": True}
-        saved = {"proposal": proposal, "usage": usage, "results": results, "bases": job["bases"]}
+        saved = {
+            "proposal": proposal,
+            "usage": usage,
+            "results": results,
+            "bases": job["bases"],
+            "capped": planned["capped"],
+        }
         await blocking(atomic_write, proposal_file, dumps(saved).encode())
         await blocking(jobs._save_running, job)
     saved = json.loads(await blocking(proposal_file.read_text))
     job.update(proposal=saved["proposal"], usage=saved["usage"], bases=saved["bases"])
     results = saved["results"]
-    job["warnings"] = list(dict.fromkeys(_notes(results)))
+    capped = saved.get("capped") or 0
+    job["warnings"] = list(dict.fromkeys(_notes(results))) + (
+        [
+            f"{capped} paragraphs were compared only with the source blocks that hold their rarest words, "
+            "because comparing them with every block would take too long; a better passage may have been missed."
+        ]
+        if capped
+        else []
+    )
     job["evidence"] = {
         o: sum(1 for r in results if r["outcome"] == o) for o in ("supported", "contradicted", "not_found")
     }

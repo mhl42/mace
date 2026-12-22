@@ -41,7 +41,7 @@ Every connection can search and read. Beyond that you grant **capabilities**:
 
 A connection can also be limited to some projects. A project outside its scope looks exactly like one that doesn't exist.
 
-Page changes from agents are **proposals** in your Reviews. You may let one connection publish its edits directly, but never for protected pages, moves or deletions. Agents never protect, verify or unprotect a page, and never get owner access. Each connection is rate-limited, and each call is recorded in an append-only audit log for 90 days, with IDs and outcomes but no page text, queries or vault values.
+Page changes from agents are **proposals** in your Reviews. You may let one connection publish its edits directly, but never for protected pages, moves or deletions. Agents never protect, verify or unprotect a page, and never get owner access. Each connection is rate-limited, and each call is recorded in an append-only audit log for 90 days, with IDs and outcomes but no page text, queries or vault values. Of the calls refused beyond the rate limit, one a minute is recorded.
 
 A one-time upload link (`create_upload`) is a credential for one file in one project. It works once, for 15 minutes, and acts as the connection that asked for it, as that connection is when the file arrives.
 
