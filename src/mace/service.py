@@ -92,6 +92,12 @@ def weight(name, args):
 UPLOAD_SECONDS = 15 * 60
 # Links not yet used that one connection may hold at a time.
 UPLOADS_PER_CLIENT = 20
+# The answer to a link that is unknown, already used or expired.
+UPLOAD_NOT_FOUND = (
+    "UPLOAD_NOT_FOUND",
+    "This upload link is unknown, already used or expired. Ask for a new one with create_upload.",
+    404,
+)
 
 
 class Uploads:
@@ -122,6 +128,19 @@ class Uploads:
                 "expires": moment + UPLOAD_SECONDS,
             }
         return token, moment + UPLOAD_SECONDS
+
+    def known(self, token):
+        """Whether a link is unused and not expired. A good link is left for redeem; an expired
+        one is removed, as redeem would remove it."""
+        if len(token) > 200:
+            return False
+        key = self.key(token)
+        with self.lock:
+            ticket = self.tickets.get(key)
+            if ticket and ticket["expires"] <= time.time():
+                del self.tickets[key]
+                return False
+        return ticket is not None
 
     def redeem(self, token):
         """The ticket of a link, removed so that it works only once; None if unknown or expired."""
@@ -324,15 +343,16 @@ class Service:
             "answer is the queued job: poll get_job with its job_id. The link works once.",
         }
 
+    def check_upload(self, token):
+        """Refuse an unknown or expired link before its file is read. A good link stays unused."""
+        if not self.uploads.known(token):
+            raise MaceError(*UPLOAD_NOT_FOUND)
+
     def redeem_upload(self, token, data):
         """Queue a file sent to a one-time link, as the connection that asked for the link."""
         ticket = self.uploads.redeem(token)
         if ticket is None:
-            raise MaceError(
-                "UPLOAD_NOT_FOUND",
-                "This upload link is unknown, already used or expired. Ask for a new one with create_upload.",
-                404,
-            )
+            raise MaceError(*UPLOAD_NOT_FOUND)
         if ticket["owner"]:
             principal = OWNER
         else:
