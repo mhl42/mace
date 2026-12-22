@@ -646,6 +646,18 @@ def test_front_matter_that_no_page_holds_is_refused_before_it_is_written(monkeyp
     assert len(written) == 1
 
 
+def test_many_small_front_matter_values_are_refused_before_they_are_written(monkeypatch):
+    written = []
+    monkeypatch.setattr(patch.yaml, "safe_dump", lambda *args, **kwargs: written.append(args) or "x: y")
+    # Each item costs yaml at least "- " and a character, however short its value.
+    for item in (0, "", None, False, 1.5, []):
+        refused = error({"op": "set_front_matter", "front_matter": {"tags": [item] * okf.MAX_PAGE_BYTES}})
+        assert (refused.code, refused.message) == ("LIMIT_EXCEEDED", "A page may contain at most 2 MiB."), (
+            item
+        )
+        assert not written, repr(item)
+
+
 def test_front_matter_is_measured_without_the_white_space_that_its_end_loses():
     # The new description is written last, and the white space at its end goes when it ends in a
     # no-break space, spaces before it included.
