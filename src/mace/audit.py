@@ -1,7 +1,8 @@
 """Append-only record of what agent connections did, and of what the owner decided about them.
 
 One row per MCP tool call (reads included, kept compact), vault requests, decisions and collections,
-connection changes, and agent proposals and their outcome. Rows hold identifiers and outcomes only:
+connection changes, and agent proposals and their outcome. Of the calls that the rate limit refuses,
+Service.call records one a minute per connection. Rows hold identifiers and outcomes only:
 never page text, source text, queries, or vault field values. Vault rows name fields, never their values.
 Rows are never updated; rows older than RETENTION_DAYS are removed at startup and once a day.
 """
@@ -9,6 +10,7 @@ Rows are never updated; rows older than RETENTION_DAYS are removed at startup an
 import json
 import time
 
+from . import patch
 from .errors import MaceError
 from .util import dumps, now
 
@@ -26,6 +28,43 @@ CREATE TRIGGER IF NOT EXISTS audit_append_only BEFORE UPDATE ON audit
 # documents, field values) stays out of the log.
 TARGET_ARGS = ("concept_id", "new_concept_id", "source_id", "job_id", "request_id", "topic")
 DETAIL_ARGS = ("mode", "vault_name", "around", "max_tokens", "version", "section", "status")
+# A row keeps an argument whole up to this length. The longest IDs that name anything are a page ID
+# of 240 characters (util.page_path) and a source ID, the name of a folder of at most 255 bytes
+# (util.NAME_BYTES). Project, job and request IDs, topics, vault names and field names are shorter.
+MAX_TEXT = 300
+# A tool reads a topic by its key (workspace.topic_key) and a section of read_page by its heading path,
+# with whitespace collapsed and case folded (patch.find_section). Padding gives another value for the
+# same topic or section, so a row keeps a longer one as the tool reads it. A heading path that is
+# still longer keeps its start and its end (clip_path).
+NORMALIZED_ARGS = ("topic", "section")
+
+
+def as_read(key, value):
+    """A topic or a section heading path as the tool that takes it reads it."""
+    from .workspace import topic_key  # Not at the top: workspace imports store, which imports audit.
+
+    if key == "topic":
+        return topic_key(value)
+    return " > ".join(patch._key(part) for part in value.split(">") if part.strip())
+
+
+def clip(value):
+    """A tool argument as a row keeps it. Text over MAX_TEXT characters is cut and says how long it
+    was, so the log never shows the start of a long value as if it were an ID. A number beyond 64
+    bits is no setting of any tool: the row says how large it was."""
+    if isinstance(value, str) and len(value) > MAX_TEXT:
+        return f"{value[:MAX_TEXT]}\u2026 ({len(value):,} characters)"
+    if isinstance(value, int) and value.bit_length() > 63:
+        return f"(a number of {value.bit_length():,} bits)"
+    return value
+
+
+def clip_path(path):
+    """A heading path as a row keeps it. Over MAX_TEXT characters, the row keeps its first 100 and its
+    last 200 characters, which name the top heading and the section read, and says how long it was."""
+    if len(path) > MAX_TEXT:
+        return f"{path[:100]}\u2026{path[-200:]} ({len(path):,} characters)"
+    return path
 
 
 def record(
@@ -59,17 +98,26 @@ def record(
 
 
 def tool_detail(arguments):
-    """(target, detail) of a tool call: identifiers and small settings, never content."""
-    target = next((str(arguments[k]) for k in TARGET_ARGS if arguments.get(k)), None)
-    detail = {k: arguments[k] for k in DETAIL_ARGS if arguments.get(k) is not None}
+    """(target, detail) of a tool call: identifiers and small settings, never content. A topic or a
+    section over MAX_TEXT characters is kept as the tool reads it, and detail["normalized"] names it."""
+    normalized = [
+        k for k in NORMALIZED_ARGS if isinstance(arguments.get(k), str) and len(arguments[k]) > MAX_TEXT
+    ]
+    arguments = {**arguments, **{k: as_read(k, arguments[k]) for k in normalized}}
+    target = next((clip(str(arguments[k])) for k in TARGET_ARGS if arguments.get(k)), None)
+    detail = {k: clip(arguments[k]) for k in DETAIL_ARGS if arguments.get(k) is not None}
+    if "section" in normalized:
+        detail["section"] = clip_path(arguments["section"])
     fields = arguments.get("fields")
     if isinstance(fields, dict):
         # An import carries values the agent extracted: keep the names only.
-        detail["fields"] = sorted(str(k) for k in fields)[:20]
+        detail["fields"] = [clip(k) for k in sorted(str(k) for k in fields)[:20]]
     elif isinstance(fields, list):
-        detail["fields"] = [str(f) for f in fields][:20]
+        detail["fields"] = [clip(str(f)) for f in fields[:20]]
     if isinstance(arguments.get("projects"), (list, str)):
         detail["projects"] = arguments["projects"] if arguments["projects"] == "all" else "some"
+    if normalized:
+        detail["normalized"] = normalized
     return target, detail
 
 
