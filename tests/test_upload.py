@@ -144,13 +144,13 @@ def test_a_second_upload_while_the_first_is_read_does_not_queue_the_file_twice(s
     with stranger(client) as other:
 
         def body():
-            # Both uploads find the link unused; the first to arrive in full spends it.
+            # The second upload finds the link being read, and is refused before its file is read.
             answers.append(other.put(path, content=b"# Second\n"))
             yield b"# First\n"
 
         answers.append(other.put(path, content=body()))
-    assert [a.status_code for a in answers] == [200, 404]
-    assert answers[1].json()["error"]["code"] == "UPLOAD_NOT_FOUND"
+    assert [a.status_code for a in answers] == [404, 200]
+    assert answers[0].json()["error"]["code"] == "UPLOAD_NOT_FOUND"
     titles = [j["title"] for j in client.get(f"/api/projects/{project}/jobs").json()["items"]]
     assert titles.count("notes.md") == 1
 
@@ -173,3 +173,38 @@ def test_upload_accepts_put_and_post(setup, method):  # noqa: F811
     _, path = link(service, agent, project)
     with stranger(client) as other:
         assert getattr(other, method)(path, content=b"text").status_code == 200
+
+
+def test_a_link_is_read_by_one_request_at_a_time_and_a_revoked_one_not_at_all(setup):  # noqa: F811
+    client, service, project = setup
+    created, agent = connect(client, "Laptop", capabilities=["ingest"])
+    _, path = link(service, agent, project)
+    read = []
+
+    def body(name):
+        read.append(name)
+        yield b"# Notes\n"
+
+    with stranger(client) as other:
+        answers = []
+
+        def first():
+            # While the first file is read, a second request for the same link reads nothing.
+            answers.append(other.put(path, content=body("second")))
+            read.append("first")
+            yield b"# First\n"
+
+        answers.append(other.put(path, content=first()))
+        assert [a.status_code for a in answers] == [404, 200] and read == ["first"]
+
+        # A request whose file did not arrive leaves the link usable.
+        _, again = link(service, agent, project)
+        assert other.put(again, content=b"").status_code == 400
+        assert other.put(again, content=b"# Later\n").status_code == 200
+
+        # A link of a connection revoked since is refused before its file is read.
+        _, revoked = link(service, agent, project)
+        assert client.delete("/api/clients/" + created["id"]).status_code == 200
+        read.clear()
+        refused_upload = other.put(revoked, content=body("revoked"))
+        assert refused_upload.status_code == 401 and not read
