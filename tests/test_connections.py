@@ -144,10 +144,13 @@ def test_starting_needs_two_connected_projects(client):
 def test_see_also_goes_before_the_footnotes():
     body = "# A\n\nFact.[^s]\n\n[^s]: Source."
     once = add_see_also(body, "p", "concepts/b", "B [x]")
-    assert once == "# A\n\nFact.[^s]\n\n## See also\n\n- [B  x](mace://p/concepts/b)\n\n[^s]: Source.\n"
+    assert once == "# A\n\nFact.[^s]\n\n## See also\n\n- [B x](mace://p/concepts/b)\n\n[^s]: Source.\n"
     twice = add_see_also(once, "p", "concepts/c", "C")
-    assert "- [B  x](mace://p/concepts/b)\n- [C](mace://p/concepts/c)\n" in twice
+    assert "- [B x](mace://p/concepts/b)\n- [C](mace://p/concepts/c)\n" in twice
     assert add_see_also(twice, "p", "concepts/c", "C") == twice
+    # A title cannot add a link or an autolink of its own.
+    sneaky = add_see_also(body, "p", "concepts/d", "D <https://x.example> \\")
+    assert "- [D \\<https://x.example> \\\\](mace://p/concepts/d)" in sneaky
 
 
 async def test_the_header_and_bell_show_a_connection_run_and_its_proposals(client, setup):

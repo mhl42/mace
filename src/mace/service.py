@@ -461,7 +461,14 @@ class Service:
             with self.store.lock(project_id):
                 current = None if create else self.jobs._current(project_id, okf_id(concept_id))
                 protected = bool(current and current.get("protected"))
-                if not protected:
+                # Marking a page draft takes it out of search and context, as the out-of-date mark
+                # does, so it waits for the owner however this connection may publish.
+                hides = (
+                    current is not None
+                    and (current.get("metadata") or {}).get("status") != "draft"
+                    and okf.parse(args["markdown"], okf_id(concept_id) + ".md")[0].get("status") == "draft"
+                )
+                if not protected and not hides:
                     page = self.store.write_page(
                         project_id,
                         concept_id,

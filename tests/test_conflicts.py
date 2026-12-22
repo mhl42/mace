@@ -102,7 +102,9 @@ async def test_picking_the_right_side_proposes_a_correction_that_closes_the_conf
     assert proposal["message"] == "Correct VAT in VAT" and proposal["correction"] == "rewritten"
     assert proposal["title"] == "VAT" and "South" in proposal["reason"]
     assert "Rate: 20%" not in proposal["after"]
-    assert f"Rate: 22% (see [VAT](mace://{ids['South']}/concepts/vat) in South)" in proposal["after"]
+    assert (
+        f"Rate: 22% (see [VAT](mace://{ids['South']}/concepts/vat) in another project)" in proposal["after"]
+    )
     assert "Possibly outdated" not in proposal["after"]
     assert store.read_page(ids["North"], "concepts/vat")["revision"] == before  # Nothing changed yet.
     client.post(f"/api/workspace/proposals/{proposal['id']}", json={"accept": True})
@@ -157,10 +159,12 @@ async def test_a_waiting_scoped_note_does_not_name_the_other_project_to_an_agent
     assert [w["title"] for w in feed["waiting"]] == [title]
     for seen in (reviews, feed):
         assert "North" not in str(seen) and ids["North"] not in str(seen)
-    # The owner reviews the note itself, and the note names the project.
+    # The owner reviews the note itself. Once accepted it stands in a page that connections scoped to
+    # South read, so it links the page as See also does and does not name the other project.
     [proposal] = client.get("/api/workspace/proposals", params={"project_id": ids["South"]}).json()["items"]
     assert proposal["message"] == title and proposal["conflict_id"] == conflict["id"]
-    assert "in North gives a different account" in proposal["after"]
+    assert "in another project gives a different account" in proposal["after"]
+    assert "North" not in proposal["after"]
 
 
 async def test_agents_and_context_see_conflicts_only_inside_their_scope(client, topic):

@@ -36,7 +36,7 @@ Each page has at most one pending change. A source that touches a page already i
 
 ### Agent proposals
 
-Agents with the **pages** capability propose with `create_page`, `update_page`, `patch_page`, `propose_page_move`, `propose_page_delete` and `propose_page_deprecate`. Each appears as "Page change by *connection name*". In **Settings & agents** you can let one connection publish page changes directly; protected pages, moves and deletions still wait for review. Agents cannot verify pages.
+Agents with the **pages** capability propose with `create_page`, `update_page`, `patch_page`, `propose_page_move`, `propose_page_delete` and `propose_page_deprecate`. Each appears as "Page change by *connection name*". In **Settings & agents** you can let one connection publish page changes directly; protected pages, moves, deletions and marking an existing page draft still wait for review. Agents cannot verify pages.
 
 ## Mark a page out of date
 

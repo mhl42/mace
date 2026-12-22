@@ -20,7 +20,7 @@ from . import okf
 from .auth import authorize
 from .errors import MaceError
 from .store import GRAPH_NODES, knowledge_page
-from .util import dumps, now, paginate, token_count
+from .util import dumps, link_text, now, paginate, token_count
 
 log = logging.getLogger(__name__)
 
@@ -1264,7 +1264,7 @@ class Workspace:
                 # The old passage's own line ending stays; the correction cites the page it comes from.
                 new = correction["new_text"]
                 stem, end = (new[:-1], new[-1]) if new[-1] in ".;:" else (new, "")
-                fixed = f"{stem} (see {link} in {label(there['project_name'])}){end}"
+                fixed = f"{stem} (see {link} in another project){end}"
 
                 def transform(body, old=old, fixed=fixed):
                     return body.replace(old, fixed, 1) if body.count(old) == 1 else body
@@ -1274,7 +1274,7 @@ class Workspace:
             else:
                 dated = f", dated {there['source_date']}" if there.get("source_date") else ""
                 note = (
-                    f"> **Possibly outdated:** {link} in {label(there['project_name'])} cites a source{dated} "
+                    f"> **Possibly outdated:** {link} in another project cites a source{dated} "
                     f"that disagrees with this page: “{label(here['claim'])}”. Check this page against it."
                 )
 
@@ -1302,7 +1302,7 @@ class Workspace:
                 scope = f": {label(conflict['scope_note'])}" if conflict.get("scope_note") else ""
                 note = (
                     f"> **Scoped difference:** [{label(there['title'])}]({okf.cross_link(there['project_id'], there['concept_id'])}) "
-                    f"in {label(there['project_name'])} gives a different account for another scope{scope}."
+                    f"in another project gives a different account for another scope{scope}."
                 )
                 edits.append(
                     self.edit_page(
@@ -1466,8 +1466,7 @@ def add_see_also(body, project_id, concept_id, title):
     lines = body.rstrip("\n").split("\n")
     end = _footnotes_start(lines)
     head, notes = lines[:end], [n for n in lines[end:] if n.strip()]
-    label = re.sub(r"[\[\]\n]", " ", str(title)).strip() or concept_id
-    item = f"- [{label}]({href})"
+    item = f"- [{label(title) or label(concept_id)}]({href})"
     heading = next((i for i, line in enumerate(head) if line.strip().lower() == "## see also"), None)
     if heading is None:
         head += ["", "## See also", "", item]
@@ -1589,8 +1588,9 @@ def precedence(a, b, scoped=False):
 
 
 def label(text):
-    """Text for inside a Markdown link label or a note: no brackets, no line breaks."""
-    return re.sub(r"[\[\]\n]+", " ", str(text)).strip()
+    """Text for inside a Markdown link label or a note: one line, no brackets, and "<" and "\\"
+    escaped, so that it can neither open a link nor an autolink of its own."""
+    return link_text(str(text)).strip()
 
 
 def digest_of(value):
