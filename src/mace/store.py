@@ -46,6 +46,11 @@ MAX_SPELLING_TAGS = 1000
 # The graph view and get_graph answer with at most this many nodes, and look this many links out.
 GRAPH_NODES = 5000
 GRAPH_DEPTH = 3
+# A history diff compares line by line only when each side has at most DIFF_LINES lines and the
+# changed lines of the two sides (between their common start and end) form at most DIFF_PAIRS
+# pairs. difflib takes quadratic time; beyond these, the diff shows the changed part as one block.
+DIFF_LINES = 5000
+DIFF_PAIRS = 1_000_000
 # Frontmatter only MACE writes: which capture a page is, and that MACE generated it, from what.
 SYSTEM_MACE_KEYS = ("source", "managed", "model", "source_hash")
 
@@ -205,6 +210,49 @@ def excerpt(body, words):
     begins = start > 200 or len(lead) > len(before)
     ends = len(tail) > len(after) or start + 2000 < len(body)
     return (chr(0x2026) if begins else "") + " ".join(before + after) + (chr(0x2026) if ends else "")
+
+
+def _unified_range(start, stop):
+    """A hunk range as difflib writes it: 1-based start, and the length unless it is 1."""
+    length = stop - start
+    if length == 1:
+        return str(start + 1)
+    return f"{start + 1 if length else start},{length}"
+
+
+def revision_diff(old, new):
+    """The unified diff from one page state to the next, and whether it was simplified.
+
+    Small changes get difflib's diff. When a side is longer than DIFF_LINES lines, or the changed
+    parts are too large to compare line by line in bounded time, the diff is one hunk that removes
+    every line between the common start and end and adds the new ones, with three lines of
+    context. It takes linear time; the lines it marks are a superset of those that changed.
+    """
+    a, b = old.splitlines(), new.splitlines()
+    shortest = min(len(a), len(b))
+    start = 0
+    while start < shortest and a[start] == b[start]:
+        start += 1
+    end = 0
+    while end < shortest - start and a[-1 - end] == b[-1 - end]:
+        end += 1
+    removed, added = a[start : len(a) - end], b[start : len(b) - end]
+    if max(len(a), len(b)) <= DIFF_LINES and len(removed) * len(added) <= DIFF_PAIRS:
+        return "\n".join(difflib.unified_diff(a, b, "before", "this revision", lineterm="")), False
+    if not removed and not added:
+        return "", False
+    first = max(0, start - 3)
+    after = min(end, 3)
+    lines = [
+        "--- before",
+        "+++ this revision",
+        f"@@ -{_unified_range(first, len(a) - end + after)} +{_unified_range(first, len(b) - end + after)} @@",
+    ]
+    lines += [" " + line for line in a[first:start]]
+    lines += ["-" + line for line in removed]
+    lines += ["+" + line for line in added]
+    lines += [" " + line for line in a[len(a) - end : len(a) - end + after]]
+    return "\n".join(lines), True
 
 
 class Store:
@@ -1537,24 +1585,23 @@ class Store:
                     "SELECT data FROM revisions WHERE project=? AND id=? AND seq<? ORDER BY seq DESC LIMIT 1",
                     (project_id, concept_id, seq),
                 ).fetchone()
-            text = row["data"].decode("utf-8", "replace") if row["data"] is not None else None
-            old = before["data"].decode("utf-8", "replace") if before and before["data"] is not None else ""
-            return {
-                "project_id": project_id,
-                "concept_id": concept_id,
-                "seq": row["seq"],
-                "revision": row["revision"],
-                "at": row["at"],
-                "actor": row["actor"],
-                "message": row["message"],
-                "deleted": row["revision"] is None,
-                "markdown": text,
-                "diff": "\n".join(
-                    difflib.unified_diff(
-                        old.splitlines(), (text or "").splitlines(), "before", "this revision", lineterm=""
-                    )
-                ),
-            }
+        # The diff is computed after the lock is released: other requests on the project need not wait.
+        text = row["data"].decode("utf-8", "replace") if row["data"] is not None else None
+        old = before["data"].decode("utf-8", "replace") if before and before["data"] is not None else ""
+        diff, simplified = revision_diff(old, text or "")
+        return {
+            "project_id": project_id,
+            "concept_id": concept_id,
+            "seq": row["seq"],
+            "revision": row["revision"],
+            "at": row["at"],
+            "actor": row["actor"],
+            "message": row["message"],
+            "deleted": row["revision"] is None,
+            "markdown": text,
+            "diff": diff,
+            "diff_simplified": simplified,
+        }
 
     def restore_revision(self, project_id, concept_id, seq, expected_revision=None):
         """Publish a retained state again as a new protected owner edit."""
