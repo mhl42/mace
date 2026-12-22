@@ -6,6 +6,7 @@ import difflib
 import errno
 import fcntl
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -34,6 +35,8 @@ from .util import (
     safe_path,
     token_count,
 )
+
+log = logging.getLogger("mace.store")
 
 LOG_ENTRIES = 1000
 MAX_QUERY = 32000  # Characters. The largest context budget, which the query must fit in.
@@ -870,11 +873,16 @@ class Store:
                 stat = path.stat()
                 signature = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
                 cache_key = (project_id, rel)
-                if old is not None and self._file_stats.get(cache_key) == signature:
+                # A page indexed before folders named like a generated file were refused is indexed again,
+                # now with a diagnostic.
+                outdated = (
+                    old is not None and old["diagnostic"] is None and okf.generated_folder(rel) is not None
+                )
+                if old is not None and self._file_stats.get(cache_key) == signature and not outdated:
                     continue
                 data = path.read_bytes()
                 self._file_stats[cache_key] = signature
-                if old is None or old["revision"] != digest(data):
+                if old is None or old["revision"] != digest(data) or outdated:
                     changes["wiki/" + rel] = data
             for cid in previous:
                 self._file_stats.pop((project_id, cid + ".md"), None)
@@ -886,7 +894,7 @@ class Store:
                 generated = {
                     rel: data
                     for rel, data in self._index_files(project_id, root, {}).items()
-                    if data is None or not (root / rel).exists() or (root / rel).read_bytes() != data
+                    if data is None or not (root / rel).is_file() or (root / rel).read_bytes() != data
                 }
                 for rel, data in generated.items():
                     if data is None:
@@ -1239,10 +1247,19 @@ class Store:
         wiki = root / "wiki"
         for stale in (wiki / "concepts").rglob("index.md") if (wiki / "concepts").exists() else ():
             rel = stale.relative_to(wiki).as_posix()
-            if rel not in generated:
+            if rel not in generated and stale.is_file():
                 out["wiki/" + rel] = None
         for rel, text in generated.items():
             path = wiki / rel
+            if path.is_dir() or any(
+                parent.is_file() for parent in path.relative_to(wiki).parents if parent.name
+            ):
+                # A folder named like the index, from an import or an editor before this was refused.
+                # Its pages have a diagnostic; the folder keeps no index until it is renamed.
+                log.warning(
+                    "Project %s: %s is not a file; its index is not written.", project_id, "wiki/" + rel
+                )
+                continue
             if rel == "index.md" or not path.exists() or path.read_text() != text:
                 out["wiki/" + rel] = text.encode()
         return out

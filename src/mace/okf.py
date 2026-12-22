@@ -23,6 +23,18 @@ def reserved(path):
     return PurePosixPath(path).name.casefold() in {"index.md", "log.md"}
 
 
+def generated_folder(path):
+    """The first folder of `path` named like a file that MACE writes (index.md, log.md), or None.
+
+    Such a folder takes the place of a generated index: nothing inside it can be a page.
+    """
+    parts = PurePosixPath(path).parts[:-1]
+    for n, name in enumerate(parts):
+        if reserved(name):
+            return "/".join(parts[: n + 1])
+    return None
+
+
 def system_area(concept_id):
     """Whether an ID lies in a folder only MACE writes, in any spelling of its case."""
     return "/" in concept_id and concept_id.split("/", 1)[0].casefold() in SYSTEM_AREAS
@@ -56,6 +68,12 @@ def parse(markdown: str, path: str, stored: bool = False):
         raise MaceError("VALIDATION_ERROR", "Page text is not valid Unicode.") from None
     if size > MAX_PAGE_BYTES:
         raise MaceError("LIMIT_EXCEEDED", "A page may contain at most 2 MiB.")
+    folder = generated_folder(path)
+    if folder is not None:
+        raise MaceError(
+            "VALIDATION_ERROR",
+            f"The folder {folder} is named like a file that MACE writes; rename it to keep its pages.",
+        )
     meta, body = {}, markdown
     if markdown.startswith("---\n") or markdown.startswith("---\r\n"):
         parts = re.split(r"^---\s*$", markdown, maxsplit=2, flags=re.M)
