@@ -94,6 +94,21 @@ class OAuth:
                     hash TEXT PRIMARY KEY, kind TEXT, grant_id TEXT, scopes TEXT,
                     expires INTEGER, used INTEGER DEFAULT 0);
             """)
+            if "scopes" not in {row["name"] for row in db.execute("PRAGMA table_info(oauth_grants)")}:
+                # The scopes each grant was approved with. Grants made before mace:vault existed
+                # keep NULL: their connections were given vault by migration, and their tokens
+                # never name mace:vault. A grant whose live tokens show mace:vault was approved
+                # with it, so its scopes are the union of what its tokens carry.
+                db.execute("ALTER TABLE oauth_grants ADD COLUMN scopes TEXT")
+                carried = {}
+                for row in db.execute("SELECT grant_id, scopes FROM oauth_tokens"):
+                    carried.setdefault(row["grant_id"], set()).update(json.loads(row["scopes"]))
+                for grant_id, scopes in carried.items():
+                    if VAULT in scopes:
+                        db.execute(
+                            "UPDATE oauth_grants SET scopes=? WHERE id=?",
+                            (dumps([s for s in SCOPES if s in scopes]), grant_id),
+                        )
 
     def _cleanup(self, db):
         timestamp = int(time.time())
@@ -344,7 +359,8 @@ class OAuth:
                 ),
             )
             db.execute(
-                "INSERT INTO oauth_grants VALUES (?,?,?)", (grant_id, data["client_id"], self.resource)
+                "INSERT INTO oauth_grants(id,client,resource,scopes) VALUES (?,?,?,?)",
+                (grant_id, data["client_id"], self.resource, dumps(scopes)),
             )
             code = secrets.token_urlsafe(32)
             code_data = {
@@ -445,7 +461,7 @@ class OAuth:
             return None
         with self.store.sql() as db:
             row = db.execute(
-                """SELECT t.*,g.client,c.id,c.label,c.writable,c.projects,c.capabilities,c.direct_publish
+                """SELECT t.*,g.client,g.scopes AS grant_scopes,c.id,c.label,c.writable,c.projects,c.capabilities,c.direct_publish
                 FROM oauth_tokens t
                 JOIN oauth_grants g ON t.grant_id=g.id JOIN clients c ON c.id=g.id
                 WHERE t.hash=? AND t.kind=? AND t.expires>? AND c.revoked=0 AND g.resource=?""",
@@ -519,7 +535,8 @@ class OAuth:
     def principal(self, token):
         row = self._token(token, "access")
         if row:
-            return principal_of(row, json.loads(row["scopes"]))
+            granted = json.loads(row["grant_scopes"]) if row["grant_scopes"] else None
+            return principal_of(row, json.loads(row["scopes"]), granted)
         return self.credentials.client(token)
 
     async def revoke_token(self, token):
