@@ -229,6 +229,15 @@ def _texts(value):
     size, end, todo = 0, 0, [value]
     while todo:
         item = todo.pop()
+        # Every key, value and list item costs yaml at least a separator such as "- " or ": ",
+        # so a long list of empty texts or small numbers is counted before yaml writes it.
+        size += 2
+        if isinstance(item, bool) or item is None:
+            size += 4
+        elif isinstance(item, int):
+            size += item.bit_length() // 3 + 1
+        elif isinstance(item, float):
+            size += 24
         if isinstance(item, str):
             size += len(item)
             if item and item[-1] in PLAIN_SPACES:
