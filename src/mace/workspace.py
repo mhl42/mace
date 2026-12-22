@@ -1253,7 +1253,7 @@ class Workspace:
                         here["project_id"],
                         here["concept_id"],
                         lambda body, n=note: add_note(body, n),
-                        f"Note a scoped difference with a page of {there['project_name']}",
+                        "Note a scoped difference with a page of another project",
                         "scoped",
                         {"conflict_id": conflict_id},
                     )
