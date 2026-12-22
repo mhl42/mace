@@ -1418,6 +1418,8 @@ class Store:
         return json.loads(row["data"]) if row else None
 
     def _revision(self, db, project_id, concept_id, seq):
+        if not -(2**63) <= seq < 2**63:  # What SQLite holds in an integer: no revision has such a number.
+            raise MaceError("PAGE_NOT_FOUND", "Revision not found.", 404)
         row = db.execute(
             "SELECT * FROM revisions WHERE project=? AND id=? AND seq=?", (project_id, concept_id, seq)
         ).fetchone()
