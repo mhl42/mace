@@ -10,6 +10,20 @@ from urllib.parse import quote
 from .errors import MaceError
 
 
+def plain_line(text, limit=None):
+    """Text as one plain line: no control, format or bidirectional characters, whitespace collapsed,
+    and at most `limit` characters, the last of them an ellipsis when it was cut."""
+    kept = "".join(
+        " " if c.isspace() else c
+        for c in str(text)
+        if c.isspace() or unicodedata.category(c) not in ("Cc", "Cf")
+    )
+    line = " ".join(kept.split())
+    if limit is not None and len(line) > limit:
+        line = line[: limit - 1].rstrip() + "…"
+    return line
+
+
 def now():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 

@@ -8,7 +8,7 @@ import zipfile
 
 from . import okf
 from .errors import MaceError
-from .util import check_layout, digest, dumps, now, safe_path
+from .util import check_layout, digest, dumps, now, plain_line, safe_path
 from .zipsafe import read_entry
 
 MAX_ARCHIVE = 256 * 1024 * 1024
@@ -123,7 +123,10 @@ def import_project(store, payload, name="Imported knowledge"):
     except (ValueError, KeyError, TypeError, UnicodeError):
         raise MaceError("VALIDATION_ERROR", "Invalid archive metadata or text encoding.") from None
     # Create only after the complete input has passed validation. Imported IDs are always fresh.
-    p = store.create_project(original.get("name", name), original.get("description", ""))
+    # A bundle's name is someone else's text: keep it to one plain line, as names are shown.
+    p = store.create_project(
+        plain_line(original.get("name", name), 120) or name, original.get("description", "")
+    )
     with store.lock(p["id"]):
         # Imported pages get the same tag spelling as every other write.
         changes = {

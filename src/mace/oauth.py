@@ -6,7 +6,6 @@ import re
 import secrets
 import threading
 import time
-import unicodedata
 from collections import deque
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
@@ -33,7 +32,7 @@ from starlette.routing import Route, request_response
 from . import audit
 from .auth import WRITE_CAPABILITIES, capabilities_list, principal_of
 from .errors import MaceError
-from .util import dumps, now
+from .util import dumps, now, plain_line
 
 READ, WRITE, VAULT = "mace:read", "mace:write", "mace:vault"
 SCOPES = [READ, WRITE, VAULT]
@@ -54,10 +53,7 @@ def clean_name(name):
     """A client name without control, format or bidirectional characters, on one line."""
     if not name:
         return name
-    kept = "".join(
-        " " if c.isspace() else c for c in name if c.isspace() or unicodedata.category(c) not in ("Cc", "Cf")
-    )
-    return " ".join(kept.split()) or None
+    return plain_line(name) or None
 
 
 def hashed(value):
