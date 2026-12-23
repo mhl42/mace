@@ -1,11 +1,20 @@
 ---
 name: mace-remember
-description: Add knowledge to the user's MACE knowledge base. Use when the user asks to remember, save, record or add something to MACE, shares a document, notes or a link to keep, or when a decision, fact or procedure worth keeping comes up and the user agrees to save it.
+description: Add knowledge to the user's MACE knowledge base, and offer to. Use when the user asks to remember, save, record or add something to MACE, or shares a document, notes or a link to keep. Also use, to offer a save, when the user settles a decision, confirms a fact or procedure, or answers a question about their work, clients or projects in a way worth keeping, especially when it changes something read from MACE earlier. Not for general knowledge, coding or writing help, or small talk.
 ---
 
 # Add knowledge to MACE
 
 In MACE you do not write knowledge pages yourself to store information. You send the material in as a **source**; MACE stores it and its own synthesis turns it into cited pages, or proposes changes for the owner to review.
+
+## Offer to save
+
+When the user settles something worth keeping, such as a decision with its reason, a confirmed fact about a client or project, a procedure, or a correction to what MACE says, offer once, in one line, at the end of your reply. Send nothing until they say yes.
+
+- Name the project and what you would send: "Save this decision (pricing moves to annual plans) to MACE, project Acme?"
+- If it changes or contradicts a page you read from MACE in this conversation, say so: "This replaces what the Pricing page says; send it so MACE updates that page?" Updating works the same way as adding: send the decision as a source, and MACE's synthesis revises the cited pages for the owner to review. Do not rewrite the page yourself.
+- Offer once per decision. Several settled points in a row make one offer that covers them all. If the user declines or ignores it, do not ask again about the same thing.
+- Do not offer in the middle of a task you are still carrying out, for general knowledge, coding or writing help, or for things already in MACE unchanged.
 
 ## Steps
 
@@ -27,4 +36,4 @@ In MACE you do not write knowledge pages yourself to store information. You send
 
 - Do not use `create_page` to store raw notes: an ingested source is kept and cited, a hand-written page is not.
 - Do not send passwords, keys, tokens or other secrets as sources. MACE has a separate encrypted vault for those, which the owner manages.
-- Do not save something the user did not agree to keep.
+- Do not save something the user did not agree to keep: an offer is not a yes.
