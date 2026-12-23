@@ -4,6 +4,8 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-23
+
 ### Changed
 
 - The graph is easier to read and use. The best connected pages and the pages around a hovered or selected one show their titles, placed so that no label covers another or a page, and folder names sit beside their cluster in the folder's colour. Pages can be coloured by folder or by evidence, arrows show which way links go, unlinked pages can be hidden, and zoom-out, fit and zoom-in buttons sit beside the 2D / 3D switch. Double-click opens a page; Esc lets go of the selected one.
@@ -201,7 +203,8 @@ The first published release. It includes 0.1.0, which was tagged but not publish
 - Synthesis budgets follow the selected model (#9).
 - CI, release and dependency rules (#10, #11).
 
-[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.4...HEAD
+[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.5...HEAD
+[0.5.5]: https://github.com/mhl42/mace/releases/tag/v0.5.5
 [0.5.4]: https://github.com/mhl42/mace/releases/tag/v0.5.4
 [0.5.3]: https://github.com/mhl42/mace/releases/tag/v0.5.3
 [0.5.2]: https://github.com/mhl42/mace/releases/tag/v0.5.2
