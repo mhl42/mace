@@ -13,6 +13,7 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 - Focus 1 and 2, and the filters, now frame the pages they leave instead of leaving them at the edge of the view, and a focus on a couple of pages no longer zooms right in on them.
 - Hovering a page in 2D dims the rest and lights its links straight away; before, the drawing only caught up on the next move.
 - The graph no longer logs Content Security Policy errors: the drawing libraries' own style tags are left out of the build, since the app's stylesheet already has their rules.
+- Following a link to another project's screen no longer writes the screens on the way into the address. Opening a project's graph from the project list used to show the project's wiki address until the graph was open, so a reload or a copied link in that moment led to the wiki. The address now stays the one being opened and is set once its screen is shown.
 
 ## [0.5.4] - 2026-12-23
 

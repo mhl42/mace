@@ -766,27 +766,45 @@ function App() {
     jobId: review && project ? review.job_id : undefined,
     graphScope: graphScope === "workspace" ? "workspace" : undefined,
   });
-  // While the app opens an address, its in-between screens replace that history entry
-  // instead of adding their own, so Back returns to where the owner was.
+  // While the app opens an address, its in-between screens (a project's wiki on the way
+  // to its graph, say) write nothing: the address stays the one being opened, so a reload
+  // or a copied link mid-way still leads there. Once it is open, the address is set to
+  // what the screen shows, in the same history entry.
   const following = useRef(false);
+  // Each opening has a number, so the end of an earlier one cannot end a later one.
+  const followSeq = useRef(0);
+  const [settled, setSettled] = useState(0);
   // An address the owner went to while an action ran: opened once the action ends.
   const pendingHash = useRef<string | null>(null);
-  async function follow(hash: string) {
+  function startFollowing() {
     following.current = true;
+    return ++followSeq.current;
+  }
+  async function follow(hash: string) {
+    const seq = startFollowing();
     try {
       await run(() => openRoute(parseRoute(hash)));
     } finally {
-      setTimeout(() => {
-        following.current = false;
-      }, 0);
+      // A state change, so the address is written after the screen it opened renders.
+      setSettled(seq);
     }
   }
   useEffect(() => {
+    if (!settled || settled !== followSeq.current) return;
+    following.current = false;
+    if (!pendingHash.current && location.hash !== currentHash)
+      history.replaceState(null, "", currentHash);
+  }, [settled]);
+  useEffect(() => {
     // Each screen, project, page, or review the user opens becomes a browser history entry.
-    if (!routed.current || pendingHash.current || location.hash === currentHash)
+    if (
+      !routed.current ||
+      following.current ||
+      pendingHash.current ||
+      location.hash === currentHash
+    )
       return;
-    if (following.current) history.replaceState(null, "", currentHash);
-    else history.pushState(null, "", currentHash);
+    history.pushState(null, "", currentHash);
   }, [currentHash]);
   useEffect(() => {
     function changed() {
@@ -833,15 +851,12 @@ function App() {
         const list = await refreshProjects();
         setLimits(await api("/limits"));
         if (!routed.current) {
-          following.current = true;
+          const seq = startFollowing();
           try {
             await openRoute(parseRoute(location.hash), list);
           } finally {
-            setTimeout(() => {
-              following.current = false;
-            }, 0);
             routed.current = true;
-            if (!location.hash) history.replaceState(null, "", "#/projects");
+            setSettled(seq);
           }
         }
       });
