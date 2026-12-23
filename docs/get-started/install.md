@@ -16,7 +16,7 @@ MACE runs on macOS and Linux with Python 3.11 or later. Each release includes th
 ## Install a release
 
 ```bash
-VERSION=0.5.4
+VERSION=0.5.5
 URL=https://github.com/mhl42/mace/releases/download/v$VERSION
 python3 -m venv ~/.local/share/mace-app
 ~/.local/share/mace-app/bin/pip install --require-hashes -r "$URL/requirements.lock"
