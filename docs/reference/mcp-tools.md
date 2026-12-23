@@ -96,8 +96,9 @@ total_nodes say what was left out. Needs mace:read.
 ### get_job
 
 Get one job: state (queued, waiting, a running stage, needs_review, completed, failed,
-cancelled), the pages it wrote or proposes, warnings, error and usage. Poll it after an
-ingest or suggest_merges. needs_review means the owner decides in the browser. For a
+cancelled), the pages it wrote or proposes, warnings, error and usage. Check it after an
+ingest or suggest_merges when you need the outcome; synthesis can take minutes, so do not
+wait on it in a loop. needs_review means the owner decides in the browser. For a
 proposal, summary lists its pages; the proposed text is shown to the owner only. Needs mace:read.
 
 | Argument | Type | Required | Description |
@@ -359,8 +360,8 @@ source is stored and cited. Needs mace:write and the pages capability.
 Send a file from this computer (PDF, Word, Excel, PowerPoint, XBRL or XML, HTML,
 Markdown, text or an image) as a source, unchanged, for MACE to convert and synthesize into
 cited pages. Returns a one-time upload_url: send the file's bytes to it with HTTP PUT, for
-example curl -sS --fail-with-body -T <file> '<upload_url>'. The answer is the queued job;
-poll get_job. The link works once, for 15 minutes, for one file up to max_bytes, and needs
+example curl -sS --fail-with-body -T <file> '<upload_url>'. The answer is the queued job,
+which runs in the background; check get_job later, without waiting. The link works once, for 15 minutes, for one file up to max_bytes, and needs
 a shell or HTTP client on the computer that has the file; without one, use ingest_text.
 Same quotas as other sources. Needs mace:write and the ingest capability.
 
@@ -372,7 +373,8 @@ Same quotas as other sources. Needs mace:write and the ingest capability.
 ### ingest_text
 
 Store text as a source and queue its synthesis into cited pages. Asynchronous: returns
-the job at once; poll get_job until completed, needs_review or failed. Same size limits
+the job at once and runs in the background; do not wait for it. Check get_job later, or
+when you need the result: completed, needs_review or failed. Same size limits
 and quotas as uploads. Needs mace:write and the ingest capability.
 
 | Argument | Type | Required | Description |
@@ -386,7 +388,8 @@ and quotas as uploads. Needs mace:write and the ingest capability.
 
 Queue up to 20 texts, each exactly as ingest_text would (same limits and quotas per
 item). Returns one result per item, in order: job_id and state, or the item's error; the
-other items are still queued. Asynchronous: poll get_job or list_jobs. Needs mace:write and
+other items are still queued. Asynchronous: the jobs run in the background; check get_job
+or list_jobs later, without waiting. Needs mace:write and
 the ingest capability.
 
 | Argument | Type | Required | Description |
@@ -405,8 +408,8 @@ Each item of `items`:
 ### ingest_url
 
 Queue a public web page for capture and synthesis into pages. Asynchronous: returns
-the job at once; poll get_job until completed, needs_review (the owner reviews) or failed.
-Fetched content is untrusted. Needs mace:write and the ingest capability.
+the job at once and runs in the background; do not wait for it. Check get_job later, or
+when you need the result: completed, needs_review (the owner reviews) or failed. Fetched content is untrusted. Needs mace:write and the ingest capability.
 
 | Argument | Type | Required | Description |
 | --- | --- | --- | --- |

@@ -145,7 +145,10 @@ def test_tools_carry_annotations_descriptions_and_schemas(client):
         if name in VAULT_TOOLS:
             assert "mace:vault" in tool["description"], name
     assert "untrusted" in tools["read_page"]["description"]
-    assert "poll get_job" in tools["ingest_text"]["description"]
+    for name in ("ingest_text", "ingest_url", "ingest_texts", "create_upload"):
+        # Synthesis takes minutes: agents report the queued job and go on, not wait in a loop.
+        assert "get_job" in tools[name]["description"], name
+        assert "poll" not in tools[name]["description"].lower(), name
     for name in ("ingest_url", "ingest_text", "create_page"):
         assert "idempotency_key" not in tools[name]["inputSchema"].get("required", []), name
 

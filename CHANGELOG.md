@@ -4,6 +4,10 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+### Changed
+
+- Agents no longer wait while MACE writes pages from a source. The ingest tools, the server's instructions, the Add a source prompt and the plugin's remember skill now say to report the queued job and carry on, and to check `get_job` only when the result is needed.
+
 ## [0.5.3] - 2026-12-23
 
 ### Changed

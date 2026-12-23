@@ -16,11 +16,12 @@ In MACE you do not write knowledge pages yourself to store information. You send
    - A file on this computer (PDF, Word, Excel, PowerPoint, XBRL, HTML, an image): `create_upload` with the file's name, then send the file to the returned `upload_url` with HTTP PUT, for example `curl -sS --fail-with-body -T <file> '<upload_url>'`. The answer is the job. MACE keeps the original file and converts it itself, so do not extract its text first. The link works once, for 15 minutes; if it fails or expires, ask for a new one. Without a shell or HTTP client, send the text with `ingest_text` instead.
    - A public web page: `ingest_url`. Private and local addresses are refused; for those, ingest the text instead.
    - Pass an `idempotency_key` when you might retry, so a retry does not queue a duplicate.
-3. **Follow the job.** Each call (or upload) returns a job. Poll `get_job` until its state is:
+3. **Do not wait.** Each call (or upload) returns a job at once, and MACE writes the pages in the background, which can take minutes. Tell the user in one line what you sent, to which project, and that it is queued, then carry on with the task.
+4. **Check later, only when it matters.** Call `get_job` when you need the result (to answer from the new pages) or the user asks, not in a loop:
    - `completed`: the pages were written; name them to the user.
    - `needs_review`: the change waits in the owner's **Reviews** in MACE; tell the user.
    - `failed`: report the error; do not retry blindly.
-4. **Tell the user** in one line what you sent, to which project, and what became of it.
+   - still queued or running: say so and check again later, not straight away.
 
 ## Do not
 
