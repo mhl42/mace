@@ -33,12 +33,14 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 FALLBACK_MODELS = {
     "claude-fable-5-2",
     "claude-fable-5-1",
+    "claude-opus-5-6",
     "claude-opus-5-5",
     "claude-opus-5",
+    "claude-sonnet-5-6",
     "claude-sonnet-5-5",
 }
 # Models that take output_config.effort with all levels. Synthesis is judgment-heavy, so ask for "high"
-# (Claude Opus 5.5 and Claude Haiku 5.5 default to "medium"). Other model IDs run at their own default.
+# (Claude Opus 5.6, Claude Sonnet 5.6, Claude Opus 5.5 and Claude Haiku 5.5 default to "medium"). Other model IDs run at their own default.
 EFFORT_MODELS = FALLBACK_MODELS | {"claude-fable-5", "claude-sonnet-5", "claude-haiku-5-5", "claude-opus-4-8"}
 NO_CREDENTIALS = (
     "No Anthropic credentials found. Save an API key in Settings, set ANTHROPIC_API_KEY, "

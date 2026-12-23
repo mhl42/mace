@@ -422,7 +422,7 @@ test("model selection persists and keeps a previously configured model available
     page.getByText("Switched to Anthropic (Claude).", { exact: false }),
   ).toBeVisible();
   await expect(model).toHaveAttribute("data-value", "");
-  await choose(page, "Synthesis model", "Claude Opus 5.5 (recommended)");
+  await choose(page, "Synthesis model", "Claude Opus 5.6 (recommended)");
   await page
     .getByRole("button", { name: "Save settings", exact: true })
     .click();
@@ -434,8 +434,8 @@ test("model selection persists and keeps a previously configured model available
     .getByRole("button", { name: "Settings & agents", exact: true })
     .click();
   await expect(provider).toHaveAttribute("data-value", "anthropic");
-  await expect(model).toHaveAttribute("data-value", "claude-opus-5-5");
-  // Budgets follow the model: Claude Opus 5.5 has a 1M-token window.
+  await expect(model).toHaveAttribute("data-value", "claude-opus-5-6");
+  // Budgets follow the model: Claude Opus 5.6 has a 1M-token window.
   await expect(
     page.getByText("Input 931,904 bytes · output 64,000 tokens.", {
       exact: true,
