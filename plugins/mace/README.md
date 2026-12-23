@@ -5,7 +5,7 @@ Connects your agent to a running MACE and teaches it how MACE works:
 | Skill | When the agent uses it |
 |---|---|
 | `mace-lookup` | Questions about your work, clients, projects, processes or past decisions: it searches MACE first and cites the pages. |
-| `mace-remember` | You ask it to save something: it sends the material in as a source (`ingest_text`, `ingest_url`, or a file through `create_upload`), and MACE writes the cited pages. |
+| `mace-remember` | You ask it to save something, or you settle a decision or fact worth keeping and it offers once to save it (noting when that changes a page it read): it sends the material in as a source (`ingest_text`, `ingest_url`, or a file through `create_upload`), and MACE writes the cited pages. |
 | `mace-edit-pages` | You ask it to fix, extend, create, move, retire or delete pages: it proposes the change (`patch_page`, `update_page`, `create_page`, `propose_page_move`, `propose_page_deprecate`, `propose_page_delete`) for your review. |
 | `mace-reviews` | You ask what is pending or whether something went through. |
 
