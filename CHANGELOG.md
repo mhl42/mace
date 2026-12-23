@@ -4,6 +4,8 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-23
+
 ### Changed
 
 - Agents no longer wait while MACE writes pages from a source. The ingest tools, the server's instructions, the Add a source prompt and the plugin's remember skill now say to report the queued job and carry on, and to check `get_job` only when the result is needed.
@@ -188,7 +190,8 @@ The first published release. It includes 0.1.0, which was tagged but not publish
 - Synthesis budgets follow the selected model (#9).
 - CI, release and dependency rules (#10, #11).
 
-[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.3...HEAD
+[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.4...HEAD
+[0.5.4]: https://github.com/mhl42/mace/releases/tag/v0.5.4
 [0.5.3]: https://github.com/mhl42/mace/releases/tag/v0.5.3
 [0.5.2]: https://github.com/mhl42/mace/releases/tag/v0.5.2
 [0.5.1]: https://github.com/mhl42/mace/releases/tag/v0.5.1
