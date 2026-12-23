@@ -43,6 +43,7 @@ test("the graph view draws pages, switches 2D and 3D, and opens a page", async (
     ],
     ["concepts/ops/beta", md("Beta", "Back to [Alpha](alpha.md).")],
     ["concepts/gamma", md("Gamma", "Alone, mostly.")],
+    ["concepts/delta", md("Delta", "Nothing links here.")],
   ];
   for (const [concept_id, markdown] of pages)
     expect(
@@ -62,7 +63,7 @@ test("the graph view draws pages, switches 2D and 3D, and opens a page", async (
     page.getByRole("heading", { name: "Graph", exact: true }),
   ).toBeVisible({ timeout: 30000 });
   await expect(page.locator(".graph-caption")).toHaveText(
-    "Graph project · 3 pages · 3 links",
+    "Graph project · 4 pages · 3 links",
   );
   const modes = page.getByRole("group", { name: "Graph view" });
   await expect(modes.getByRole("button")).toHaveText(["2D", "3D"]);
@@ -94,12 +95,31 @@ test("the graph view draws pages, switches 2D and 3D, and opens a page", async (
   await expect(stage).toHaveAttribute("data-mode", "2d");
   await expect(stage).toHaveAttribute("data-ready", "true");
 
+  // Colour by evidence: the legend names how well sources back the pages.
+  const colour = page.getByRole("group", { name: "Colour by" });
+  await colour.getByRole("button", { name: "Evidence" }).click();
+  await expect(
+    colour.getByRole("button", { name: "Evidence" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".graph-legend")).toContainText("Not checked");
+  await colour.getByRole("button", { name: "Folder" }).click();
+  await expect(page.locator(".graph-legend")).toContainText("Ops");
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await page.getByRole("button", { name: "Fit to view" }).click();
+
+  // Esc lets go of a selected page.
   await choose(page, "Find a page", "Beta");
   const panel = page.getByRole("region", { name: "About Beta" });
+  await expect(panel).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await choose(page, "Find a page", "Beta");
   await expect(panel).toBeVisible();
   await expect(
     panel.getByRole("button", { name: "Alpha" }).first(),
   ).toBeVisible();
+  // Unlinked pages can be left out.
+  await page.getByRole("checkbox", { name: "Unlinked (1)" }).uncheck();
   await page.getByRole("button", { name: "List view" }).click();
   const table = page.getByRole("table");
   await expect(table.getByRole("rowheader")).toHaveText([
