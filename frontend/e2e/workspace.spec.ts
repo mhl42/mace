@@ -806,8 +806,6 @@ test("the address keeps the project and page across reloads and back navigation"
   await expect(runbook).toBeVisible();
 
   // An address for a project that no longer exists opens the project list with a notice.
-  // A hash-only change from a loaded page can be lost while the app is busy.
-  await page.goto("about:blank");
   await page.goto("/#/projects/missing-project/wiki");
   await expect(
     page.getByRole("heading", { name: "Knowledge starts here." }),
@@ -815,6 +813,90 @@ test("the address keeps the project and page across reloads and back navigation"
   await expect(
     page.getByText("That project is no longer available."),
   ).toBeVisible();
+});
+
+test("following an address writes only where it leads, even while the app is busy", async ({
+  page,
+}) => {
+  // Every address the app writes, in order.
+  await page.addInitScript(() => {
+    const w = window as any;
+    w.__written = [];
+    for (const name of ["pushState", "replaceState"] as const) {
+      const original = history[name].bind(history);
+      history[name] = (
+        data: any,
+        unused: string,
+        url?: string | URL | null,
+      ) => {
+        if (url) w.__written.push(String(url));
+        return original(data, unused, url);
+      };
+    }
+  });
+  await openWorkspace(page);
+  const session = await (await page.request.get("/api/session")).json();
+  const headers = {
+    Origin: "http://127.0.0.1:7821",
+    "X-Mace-CSRF": session.csrf,
+  };
+  const project = await (
+    await page.request.post("/api/projects", {
+      headers,
+      data: { name: "Address project" },
+    })
+  ).json();
+  for (const [id, title] of [
+    ["concepts/one", "One"],
+    ["concepts/two", "Two"],
+  ])
+    await page.request.post("/api/projects/" + project.id + "/pages", {
+      headers,
+      data: {
+        concept_id: id,
+        markdown: `---\ntype: Concept\ntitle: ${title}\n---\n\n# ${title}\n\nSee [One](/concepts/one.md).\n`,
+      },
+    });
+  await expect(
+    page.getByRole("heading", { name: "Knowledge starts here." }),
+  ).toBeVisible();
+
+  // A link to another project's graph, followed from the project list: the address goes
+  // straight there, never through the project's wiki on the way.
+  const graph = "#/projects/" + project.id + "/graph";
+  await page.evaluate(() => ((window as any).__written = []));
+  await page.evaluate((h) => (location.hash = h), graph);
+  await expect(
+    page.getByRole("heading", { name: "Graph", exact: true }),
+  ).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(graph + "$"));
+  const written: string[] = await page.evaluate(
+    () => (window as any).__written,
+  );
+  expect(written.filter((u) => !u.endsWith(graph))).toEqual([]);
+
+  // A reload right after following a link to a page lands on that page.
+  const two = "#/projects/" + project.id + "/wiki/concepts/two";
+  await page.evaluate((h) => (location.hash = h), two);
+  await page.reload();
+  await expect(
+    page.locator(".document").getByRole("heading", { name: "Two" }),
+  ).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(two + "$"));
+
+  // An address changed while the app is still opening the last one is opened next, not lost.
+  const add = "#/projects/" + project.id + "/add";
+  await page.evaluate(
+    ([a, b]) => {
+      location.hash = a;
+      location.hash = b;
+    },
+    [graph, add],
+  );
+  await expect(
+    page.getByRole("heading", { name: "Add knowledge", level: 1 }),
+  ).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(add + "$"));
 });
 
 test("pages are grouped by topic folder and search explains its results", async ({

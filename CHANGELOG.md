@@ -4,6 +4,10 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+### Fixed
+
+- Following a link to another project's screen no longer writes the screens on the way into the address. Opening a project's graph from the project list used to show the project's wiki address until the graph was open, so a reload or a copied link in that moment led to the wiki. The address now stays the one being opened and is set once its screen is shown.
+
 ## [0.5.4] - 2026-12-23
 
 ### Changed
