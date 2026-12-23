@@ -4117,7 +4117,7 @@ tr.diff-del td {
   margin-bottom: 12px;
 }
 .graph-toolbar > .combobox {
-  width: 170px;
+  width: 150px;
 }
 .graph-toolbar .combobox-trigger {
   min-height: 34px;
@@ -4125,7 +4125,7 @@ tr.diff-del td {
   font-size: 13px;
 }
 .graph-search {
-  width: 260px;
+  width: 220px;
 }
 .graph-search .combobox-panel {
   min-width: 300px;
@@ -4144,7 +4144,7 @@ tr.diff-del td {
 .graph-stage {
   position: relative;
   display: flex;
-  height: clamp(460px, calc(100vh - 310px), 1100px);
+  height: clamp(460px, calc(100vh - 320px), 1100px);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
   background: var(--surface);
@@ -4254,6 +4254,23 @@ tr.diff-del td {
   background: rgba(236, 232, 224, 0.08);
   color: #faf6ee;
 }
+.graph-controls {
+  display: flex;
+  gap: 8px;
+  pointer-events: none;
+}
+/* Zoom out, fit and zoom in: icon buttons in the same dark pill as 2D / 3D. */
+.graph-mode-pill[aria-label="Zoom"] button {
+  min-width: 34px;
+  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.graph-mode-pill button:focus-visible {
+  outline: 2px solid #7b9fd4;
+  outline-offset: 1px;
+}
 .graph-mode-pill button[aria-pressed="true"] {
   background: #7b9fd4;
   color: #0e1116;
@@ -4325,11 +4342,24 @@ tr.diff-del td {
     ui-sans-serif,
     sans-serif !important;
 }
+/* Colour by folder or evidence: top right of the space, beside the legend. */
+.graph-colour {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 2;
+}
+.graph-colour button {
+  min-width: 0;
+  padding: 2px 12px;
+  font-family: Inter, ui-sans-serif, sans-serif;
+  font-weight: 500;
+}
 .graph-legend {
   position: absolute;
   left: 14px;
   top: 12px;
-  right: 14px;
+  right: 200px;
   display: flex;
   flex-wrap: wrap;
   gap: 4px 14px;
