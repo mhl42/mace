@@ -4,6 +4,8 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-23
+
 ### Added
 
 - Claude Opus 5.6 and Claude Sonnet 5.6. Settings offers Opus 5.6 as the recommended Claude model and Sonnet 5.6 as the lower-cost one, in place of the 5.5 models. Both get the same request as before: high effort for synthesis, the refusal fallback, and budgets for their 1M-token window. A 5.5 model already chosen stays selected and keeps working. Claude Opus 5.6 needs 30-day data retention: an organization on zero data retention gets an HTTP 400 from Anthropic and should pick another model.
@@ -207,7 +209,8 @@ The first published release. It includes 0.1.0, which was tagged but not publish
 - Synthesis budgets follow the selected model (#9).
 - CI, release and dependency rules (#10, #11).
 
-[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/mhl42/mace/compare/v0.5.6...HEAD
+[0.5.6]: https://github.com/mhl42/mace/releases/tag/v0.5.6
 [0.5.5]: https://github.com/mhl42/mace/releases/tag/v0.5.5
 [0.5.4]: https://github.com/mhl42/mace/releases/tag/v0.5.4
 [0.5.3]: https://github.com/mhl42/mace/releases/tag/v0.5.3
