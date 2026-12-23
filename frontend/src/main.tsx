@@ -172,15 +172,16 @@ const providers: Record<
       { id: "gpt-6-astra", label: "GPT-6 Astra" },
     ],
   },
-  // Structured outputs support checked against Claude API docs, 2026-12-19.
+  // Structured outputs support checked against Claude API docs, 2026-12-19; the 5.6 models
+  // on 2026-12-23. A model saved before stays selectable, so earlier choices keep working.
   anthropic: {
     label: "Anthropic (Claude)",
     summary: "Hosted · billed per token",
     privacy:
       "Source text and relevant project excerpts are sent to Anthropic during ingestion.",
     models: [
-      { id: "claude-opus-5-5", label: "Claude Opus 5.5 (recommended)" },
-      { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5 (lower cost)" },
+      { id: "claude-opus-5-6", label: "Claude Opus 5.6 (recommended)" },
+      { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6 (lower cost)" },
       { id: "claude-haiku-5-5", label: "Claude Haiku 5.5 (lowest cost)" },
       { id: "claude-fable-5-2", label: "Claude Fable 5.2 (most capable)" },
     ],

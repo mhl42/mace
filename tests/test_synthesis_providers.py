@@ -79,8 +79,10 @@ def credentials(store, monkeypatch):
     return Credentials(store)
 
 
-async def test_claude_request_shape_and_parsed_output(credentials, monkeypatch):
-    credentials.save_settings(provider="anthropic", model="claude-opus-5-5", api_key="sk-ant-test-only")
+# The 5.6 models, and models saved before them, get the same request: refusal fallback and high effort.
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5"])
+async def test_claude_request_shape_and_parsed_output(credentials, monkeypatch, model):
+    credentials.save_settings(provider="anthropic", model=model, api_key="sk-ant-test-only")
     requests = []
 
     def handler(request):
@@ -101,7 +103,7 @@ async def test_claude_request_shape_and_parsed_output(credentials, monkeypatch):
     assert request.url.path == "/v1/messages"
     assert "server-side-fallback-2026-07-01" in request.headers["anthropic-beta"]
     body = json.loads(request.content)
-    assert body["model"] == "claude-opus-5-5" and body["stream"] is True
+    assert body["model"] == model and body["stream"] is True
     assert body["fallbacks"] == "default"
     assert body["output_config"]["effort"] == "high"
     assert body["output_config"]["format"]["type"] == "json_schema"

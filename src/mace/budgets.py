@@ -9,7 +9,7 @@ separate input limit, therefore always fits the model.
 from dataclasses import dataclass
 
 # Model limits in model tokens: (context window, maximum output, maximum input or None when only
-# the window limits input). Checked on 2026-12-19 against the Claude API model reference and
+# the window limits input). Checked on 2026-12-19 (Claude Opus 5.6 and Sonnet 5.6 on 2026-12-23) against the Claude API model reference and
 # OpenAI's model pages. Models not listed here get the provider's conservative default.
 MODELS = {
     **{
@@ -20,11 +20,13 @@ MODELS = {
             "claude-fable-5",
             "claude-mythos-5-2",
             "claude-mythos-5-1",
+            "claude-opus-5-6",
             "claude-opus-5-5",
             "claude-opus-5",
             "claude-opus-4-8",
             "claude-opus-4-7",
             "claude-opus-4-6",
+            "claude-sonnet-5-6",
             "claude-sonnet-5-5",
             "claude-sonnet-5",
             "claude-sonnet-4-6",

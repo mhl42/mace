@@ -23,6 +23,11 @@ def test_budgets_follow_the_model(credentials):
     settings = credentials.save_settings(provider="anthropic", model="claude-opus-5-5")
     assert (settings["input_budget"], settings["output_budget"]) == (OPUS_INPUT, 64_000)
     assert settings["budgets"]["model_known"] and not settings["budgets"]["input_custom"]
+    # The 5.6 models have the same 1M-token window and 128K output.
+    for model in ("claude-opus-5-6", "claude-sonnet-5-6"):
+        settings = credentials.save_settings(provider="anthropic", model=model)
+        assert (settings["input_budget"], settings["output_budget"]) == (OPUS_INPUT, 64_000), model
+        assert settings["budgets"]["model_known"], model
     # A separate input limit wins over the window: 272,000 for GPT-5.4 mini.
     settings = credentials.save_settings(provider="openai", model="gpt-5.4-mini")
     assert (settings["input_budget"], settings["output_budget"]) == (272_000 - budgets.MARGIN, 32_000)
