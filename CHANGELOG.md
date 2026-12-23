@@ -4,6 +4,16 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+### Changed
+
+- The graph is easier to read and use. The best connected pages and the pages around a hovered or selected one show their titles, placed so that no label covers another or a page, and folder names sit beside their cluster in the folder's colour. Pages can be coloured by folder or by evidence, arrows show which way links go, unlinked pages can be hidden, and zoom-out, fit and zoom-in buttons sit beside the 2D / 3D switch. Double-click opens a page; Esc lets go of the selected one.
+
+### Fixed
+
+- Focus 1 and 2, and the filters, now frame the pages they leave instead of leaving them at the edge of the view, and a focus on a couple of pages no longer zooms right in on them.
+- Hovering a page in 2D dims the rest and lights its links straight away; before, the drawing only caught up on the next move.
+- The graph no longer logs Content Security Policy errors: the drawing libraries' own style tags are left out of the build, since the app's stylesheet already has their rules.
+
 ## [0.5.4] - 2026-12-23
 
 ### Changed
