@@ -12,14 +12,14 @@
   },
   "dependencies": {
     "@noble/hashes": "2.5.1",
-    "3d-force-graph": "1.81.2",
+    "3d-force-graph": "1.81.5",
     "force-graph": "1.52.1",
-    "lucide-react": "^1.94.0",
+    "lucide-react": "^1.95.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "three": "0.187.0"
+    "three": "0.188.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
@@ -28,6 +28,6 @@
     "@vitejs/plugin-react": "^6.3.1",
     "prettier": "3.10.3",
     "typescript": "^7.1.2",
-    "vite": "^8.4.4"
+    "vite": "^8.4.5"
   }
 }
