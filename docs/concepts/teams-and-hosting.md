@@ -1,6 +1,6 @@
 # Teams and hosting (planned for v1)
 
-This page describes the design for running MACE for a team, on your own server or hosted. **None of it is built yet.** MACE today is a local service for one owner, as [Architecture](architecture.md) and [Security](security.md) describe, and that setup stays supported.
+This page describes the design for running MACE for a team, on your own server or hosted. **None of it is built yet**; a [trial](#what-the-trial-showed) of the riskiest parts has been run. MACE today is a local service for one owner, as [Architecture](architecture.md) and [Security](security.md) describe, and that setup stays supported.
 
 ## Two setups, one image
 
@@ -42,6 +42,10 @@ There is no separate gateway, Redis or search server. Any of them can be added w
 
 On a server, Postgres is the source of truth for pages, history, reviews, permissions, jobs, the audit log and the search index. Publishing a change is one database transaction, so the server setup has no publication journal. Page revisions stay the SHA-256 of the exact bytes, and a stale revision is still a conflict. A lock per project, held in Postgres, replaces the in-process one.
 
+Search on Postgres ranks with the same BM25 formula and field weights as SQLite, from a table of words per page. Postgres's built-in ranking gave clearly worse results in the trial. Page counts and word frequencies are taken per project, so one organisation's pages never affect another's ranking.
+
+Workers serve every organisation, so they claim jobs through one narrow database function that returns only identifiers. A worker that loses its claim can't publish.
+
 Every project can be exported as an OKF bundle from either setup and imported into the other.
 
 ## Organisations
@@ -50,6 +54,8 @@ Each project, page, source, job, connection and audit entry belongs to exactly o
 
 1. MACE's permission check, on every operation.
 2. Row-level security in Postgres. Each transaction sets its organisation, and a query without one returns nothing. The app's database user doesn't own the tables and can't bypass the policies.
+
+The second control limits what a forgotten filter can do. It doesn't stop injected SQL, which could name another organisation itself, so every query stays parameterised and the permission check remains the first line. Foreign keys include the organisation, and a test fails when a table has no policy.
 
 An organisation that needs full separation gets its own deployment of the same image.
 
@@ -85,7 +91,26 @@ Vaults stay personal in v1. Sharing one needs a new key design.
 
 MACE speaks OpenID Connect to Keycloak, which handles email sign-in, second factors, and each company's own OIDC or SAML provider. An organisation can require single sign-on for its confirmed domains, after a successful test. A named owner keeps an emergency sign-in, and every use of it is recorded.
 
-SCIM creates and removes members and teams. Removing a person ends their sessions and their agent connections.
+**MACE owns the list of people.** Members, teams and roles live in MACE's database under the same separation as everything else. Keycloak only signs people in. MACE checks on every request that a person is still active, because a token from Keycloak stays valid until it expires.
+
+**Provisioning.** A company's directory, such as Microsoft Entra or Okta, can add and remove people and teams through SCIM. MACE serves it, with an address and a secret key for each organisation:
+
+- the key works only for its own organisation, is stored as a hash, and can be replaced;
+- switching a person off, or removing them, ends their sessions and stops their agents on the next request;
+- a team can only contain people of its own organisation;
+- without SCIM, an admin adds and removes people by hand, with the same effect.
+
+The protocol comes from an open-source library, [scim2-server](https://github.com/python-scim/scim2-server) (Apache 2.0), and MACE supplies the storage. The library is young and has one main maintainer, so its version is pinned and MACE's own tests cover the behaviour above. The alternatives considered:
+
+| Alternative | Why not |
+| --- | --- |
+| Keycloak's own SCIM | It covers a whole realm. In the trial, one organisation's connection could list another's people and switch them off. A [version per organisation](https://github.com/keycloak/keycloak/pull/55659) is proposed but not merged. |
+| One Keycloak realm per organisation | A realm to create, configure and upgrade for each one, and MACE would still have to learn about every change |
+| A [third-party Keycloak extension](https://github.com/Metatavu/keycloak-scim-server) | It supports organisations, but must follow each Keycloak version, and MACE would still have to learn about every change |
+| [Ory Polis](https://github.com/ory/polis) | One more service to run |
+| [Zitadel](https://zitadel.com/docs/guides/manage/user/scim2) instead of Keycloak | Its SCIM is in preview and doesn't support teams |
+
+This choice is checked again before SCIM is built, in case Keycloak supports organisations by then.
 
 ## Agents
 
@@ -103,15 +128,18 @@ The first hosted version runs with Docker Compose on one server in the EU. Datab
 
 Kubernetes, with a Helm chart and a standby database, comes when someone needs guaranteed uptime or one server is no longer enough. Because app servers keep nothing on disk, the same image moves over.
 
-## What has to be proven first
+## What the trial showed
 
-A short trial comes before any of this is built. It checks that:
+A trial on 2026-12-31 tested the riskiest parts with throwaway code, in Docker on one computer, except SCIM in MACE, which ran without Docker.
 
-- saving, searching and reviewing a page works on Postgres, with search results close to SQLite's;
-- one organisation can't read another's data, even when the permission check is skipped on purpose;
-- killing an app server in the middle of a write leaves the old page or the new one, never half;
-- file conversion keeps its isolation (seccomp and Landlock) inside a container;
-- the database can be restored from its backup;
-- Keycloak's organisations fit this model, and whether MACE or Keycloak should serve SCIM.
+| Part | Result |
+| --- | --- |
+| Search | The same results in the same order as SQLite for 300 questions over 5,183 texts, and faster with 41,464 pages |
+| Separate organisations | No attempt through the app's database user read or changed another organisation's data |
+| Crashes | App servers and the database were killed while saving: no confirmed save was lost and no page was left half-written |
+| File conversion | seccomp and Landlock kept working in a container with no network, no privileges and a read-only disk |
+| Restore | A new server recovered everything up to 17 seconds before the loss, and one organisation could be restored alone |
+| Sign-in | Keycloak sent people to their own company's provider by email domain, over OIDC and over SAML |
+| Provisioning | Keycloak's SCIM doesn't separate organisations; scim2-server in MACE does |
 
-If a check fails, this design changes before the work starts.
+The trial did not cover Intel servers, a hosted machine, object storage, languages other than English, a real company's identity provider or directory, or long-running load. Each needs a check before the part that depends on it is released.
