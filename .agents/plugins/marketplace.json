@@ -7,6 +7,12 @@
       "source": { "source": "local", "path": "./plugins/mace" },
       "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
       "category": "Developer Tools"
+    },
+    {
+      "name": "mace-messages",
+      "source": { "source": "local", "path": "./plugins/mace-messages" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Developer Tools"
     }
   ]
 }

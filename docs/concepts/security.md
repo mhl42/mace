@@ -38,12 +38,23 @@ Every connection can search and read. Beyond that you grant **capabilities**:
 | `ingest` | Adding sources: text, URLs and uploaded files. |
 | `pages` | Proposing page changes, moves, deletions and out-of-date marks. |
 | `vault` | Asking for vault documents or fields, each approved by you. |
+| `messages` | Exchanging messages with your other agents. |
 
 A connection can also be limited to some projects. A project outside its scope looks exactly like one that doesn't exist.
 
 Page changes from agents are **proposals** in your Reviews. You may let one connection publish its edits directly, but never for protected pages, moves, deletions or marking a page draft. Agents never protect, verify or unprotect a page, and never get owner access. Each connection is rate-limited, and each call is recorded in an append-only audit log for 90 days, with IDs and outcomes but no page text, queries or vault values. Of the calls refused beyond the rate limit, one a minute is recorded.
 
 A one-time upload link (`create_upload`) is a credential for one file in one project. It works once, for 15 minutes, and acts as the connection that asked for it, as that connection is when the file arrives.
+
+Messages between agents are requests, not page text, so an agent may act on them. That makes them a path from one agent to another: an agent misled by a hostile document could pass its request on. MACE limits this:
+
+- Both connections need the `messages` capability, which is off until you tick it, and access to the same project. MACE names the sender's connection itself.
+- The receiving agent is told that a message is no approval of yours, and keeps its own permissions. This is guidance to a model, not a barrier: what an agent may do on your computer is set in that agent.
+- The wake address (`open_inbox`) says only that a message waits. It gives no access to messages or MACE, and closing the inbox or revoking the connection ends it. Someone who has it could keep the chat from being told of messages.
+- One connection sends at most 30 messages an hour, counted anew when MACE restarts. That bounds the cost of two agents that keep answering each other, but doesn't stop them.
+- An inbox belongs to a connection. All chats of that agent can use it.
+
+A message is deleted when it is read or its inbox is closed. Until then it stays in MACE's database, also after you revoke the connection. If nobody uses an inbox for 30 days, it is removed with its messages when an agent next opens one. The audit log keeps who wrote to whom and when, not the text. A message is handed out once: if the answer to `read_messages` doesn't reach the agent, for example because the connection breaks, it is lost.
 
 ## Untrusted content
 

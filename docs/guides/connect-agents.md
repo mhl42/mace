@@ -38,6 +38,7 @@ Authorization: Bearer YOUR_CLIENT_TOKEN
 | Add sources | Send text, URLs and files for MACE to synthesize | `mace:write` |
 | Propose page changes | Create, edit, move, retire or delete pages, as proposals you review | `mace:write` |
 | Request vault access | Ask for vault fields or files, which you approve in the browser | `mace:vault` |
+| Message your other agents | Exchange [messages](agent-messages.md) with the chats of your other agents | `mace:write` |
 
 A new connection can only read until you tick more. An OAuth client must request a scope for MACE to offer the matching capability. No capability gives an agent settings, API keys or vault content without your approval. Page changes wait in **Reviews** unless you let a trusted connection publish directly, which never applies to pages you protected, moves or deletions.
 
@@ -99,7 +100,7 @@ Or add this to `~/.codex/config.toml` and run the login command:
 url = "http://127.0.0.1:7820/mcp"
 ```
 
-The Codex app, CLI and IDE extension share this configuration. Requesting the scopes only makes the capabilities available on the approval page. To change them later, run `codex mcp logout mace` and log in again. For the skills: `codex plugin marketplace add mhl42/mace`, then install **MACE** from the plugin list.
+The Codex app, CLI and IDE extension share this configuration. Requesting the scopes only makes the capabilities available on the approval page. To change them later, run `codex mcp logout mace` and log in again, then revoke the old connection in Settings if it isn't marked **Revoked**. For the skills: `codex plugin marketplace add mhl42/mace`, then install **MACE** from the plugin list.
 
 ## Other agents
 

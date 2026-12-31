@@ -544,6 +544,7 @@ test("OAuth pairs locally, asks for consent, and creates a revocable connection"
   // Reading only, until the owner ticks more; the client asked for no vault access.
   await expect(page.getByLabel("Add sources")).not.toBeChecked();
   await expect(page.getByLabel("Propose page changes")).not.toBeChecked();
+  await expect(page.getByLabel("Message your other agents")).not.toBeChecked();
   await expect(page.getByLabel("Request vault access")).toHaveCount(0);
   await expect(
     page.getByText("Client name supplied by the agent — unverified", {

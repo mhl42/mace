@@ -1253,7 +1253,7 @@ function App() {
                 onChange={setOauthCaps}
                 allowed={[
                   ...(oauthRequest.requested_scopes.includes("mace:write")
-                    ? (["ingest", "pages"] as Capability[])
+                    ? (["ingest", "pages", "messages"] as Capability[])
                     : []),
                   ...(oauthRequest.requested_scopes.includes("mace:vault")
                     ? (["vault"] as Capability[])

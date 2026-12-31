@@ -112,4 +112,4 @@ Back up the whole directory while MACE is stopped, or export projects from the a
 | API key | Per provider; an environment variable above overrides it. |
 | Input and output budgets | Tokens per model call. Automatic by default, from the model's limits; custom values must fit the model. |
 | Open vault requests | Whether a vault request from an agent opens a page on this computer's desktop. On by default. |
-| Agent connections | Each connection's capabilities (`ingest`, `pages`, `vault`), projects, direct publishing and expiry. See [Connect agents](../guides/connect-agents.md). |
+| Agent connections | Each connection's capabilities (`ingest`, `pages`, `vault`, `messages`), projects, direct publishing and expiry. See [Connect agents](../guides/connect-agents.md). |

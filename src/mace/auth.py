@@ -18,8 +18,8 @@ from .util import atomic_write, dumps, now
 # What a connection may do besides reading, each chosen by the owner per connection:
 # ingest: add sources (ingest_text, ingest_url); pages: propose page changes, moves and deletions,
 # suggest merges, and cancel its own jobs; vault: request vault access or imports, always approved
-# by the owner in the browser.
-CAPABILITIES = ("ingest", "pages", "vault")
+# by the owner in the browser; messages: exchange messages with the owner's other agents.
+CAPABILITIES = ("ingest", "pages", "vault", "messages")
 WRITE_CAPABILITIES = frozenset({"ingest", "pages"})
 # Days until a new manual client token expires; None never expires.
 TOKEN_EXPIRY_DAYS = (None, 30, 90, 365)
@@ -33,7 +33,7 @@ def capabilities(values):
     if not isinstance(values, (list, tuple, set, frozenset)) or any(
         v not in (*CAPABILITIES, "read") for v in values
     ):
-        raise MaceError("VALIDATION_ERROR", "Capabilities are ingest, pages and vault.")
+        raise MaceError("VALIDATION_ERROR", "Capabilities are ingest, pages, vault and messages.")
     return [c for c in CAPABILITIES if c in values]
 
 
@@ -132,7 +132,7 @@ def principal_of(row, scopes=None, granted=None):
     mace:vault existed: those keep vault, which the migration gave them without the scope."""
     caps = set(json.loads(row["capabilities"] or "[]"))
     if scopes is not None and "mace:write" not in scopes:
-        caps -= WRITE_CAPABILITIES
+        caps -= WRITE_CAPABILITIES | {"messages"}
     if scopes is not None and granted is not None and "mace:vault" not in scopes:
         caps.discard("vault")
     return Principal(

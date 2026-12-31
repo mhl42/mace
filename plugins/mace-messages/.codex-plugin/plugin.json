@@ -1,0 +1,29 @@
+{
+  "name": "mace-messages",
+  "version": "0.5.7",
+  "description": "Lets your agents' chats message each other through MACE, and wakes a chat when a message waits",
+  "author": {
+    "name": "Mostly Harmless",
+    "url": "https://mhl42.ai"
+  },
+  "repository": "https://github.com/mhl42/mace/tree/main/plugins/mace-messages",
+  "license": "MIT",
+  "skills": "./skills/",
+  "hooks": "./hooks/codex.json",
+  "interface": {
+    "displayName": "MACE messages",
+    "shortDescription": "Let your agents' chats message each other through MACE",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Open a MACE inbox named reviewer in this project."
+    ],
+    "developerName": "Mostly Harmless",
+    "websiteURL": "https://mhl42.ai"
+  },
+  "homepage": "https://github.com/mhl42/mace"
+}

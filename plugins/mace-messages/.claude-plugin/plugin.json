@@ -1,0 +1,12 @@
+{
+  "name": "mace-messages",
+  "description": "Lets your agents' chats message each other through MACE, and wakes a chat when a message waits",
+  "version": "0.5.7",
+  "author": {
+    "name": "Mostly Harmless",
+    "url": "https://mhl42.ai"
+  },
+  "repository": "https://github.com/mhl42/mace",
+  "license": "MIT",
+  "hooks": "./hooks/claude.json"
+}

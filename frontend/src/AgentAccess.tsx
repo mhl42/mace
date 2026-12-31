@@ -4,7 +4,7 @@ import { api } from "./api";
 import { Combobox } from "./Combobox";
 import { ProjectScope, scopeSummary } from "./ProjectScope";
 
-export type Capability = "ingest" | "pages" | "vault";
+export type Capability = "ingest" | "pages" | "vault" | "messages";
 type ScopeProject = { id: string; name: string; archived: boolean };
 
 export const CAPABILITIES: {
@@ -30,6 +30,12 @@ export const CAPABILITIES: {
     detail:
       "Ask for confidential fields, documents or imports. You approve each request.",
   },
+  {
+    value: "messages",
+    label: "Message your other agents",
+    detail:
+      "Send and receive requests between chats. A message can start a turn in the other chat, which uses your plan or credits.",
+  },
 ];
 
 export function capabilitySummary(caps: Capability[], direct = false) {
@@ -46,7 +52,7 @@ export function capabilitySummary(caps: Capability[], direct = false) {
 export function CapabilityPicker({
   value,
   onChange,
-  allowed = ["ingest", "pages", "vault"],
+  allowed = ["ingest", "pages", "vault", "messages"],
   direct,
   onDirect,
   disabled = false,
@@ -470,7 +476,7 @@ export function AgentClients({
                   allowed={
                     c.method === "oauth"
                       ? c.capabilities
-                      : ["ingest", "pages", "vault"]
+                      : ["ingest", "pages", "vault", "messages"]
                   }
                   onChange={(v) => setEdit({ ...edit, capabilities: v })}
                   direct={edit.direct}
@@ -521,6 +527,8 @@ function describe(row: AuditRow) {
   const d = row.detail || {};
   const parts: string[] = [];
   if (row.target) parts.push(row.target);
+  // A message names both chats; other uses of an inbox name only that one.
+  if (d.inbox) parts.push(row.target ? "from " + d.inbox : d.inbox);
   if (d.fields?.length) parts.push("fields: " + d.fields.join(", "));
   if (d.capabilities)
     parts.push("can: " + (d.capabilities.join(", ") || "read"));

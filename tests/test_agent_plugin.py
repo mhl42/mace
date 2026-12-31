@@ -1,4 +1,4 @@
-"""The agent plugin in plugins/mace: manifests that load, and skills that name real MACE tools."""
+"""The agent plugins in plugins/: manifests that load, and skills that name real MACE tools."""
 
 import json
 import re
@@ -9,6 +9,7 @@ from mace.mcp_server import build_mcp
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins" / "mace"
+MESSAGES = ROOT / "plugins" / "mace-messages"
 MANIFESTS = [
     ROOT / ".claude-plugin" / "marketplace.json",
     ROOT / ".agents" / "plugins" / "marketplace.json",
@@ -25,7 +26,15 @@ def test_manifests_parse_and_carry_the_release_version():
     assert len(data) == len(MANIFESTS)
     # A release bumps these with the package, or installed plugins never see an update.
     assert claude["version"] == codex["version"] == __version__
-    assert market["metadata"]["version"] == market["plugins"][0]["version"] == __version__
+    assert market["metadata"]["version"] == __version__
+    assert [(p["name"], p["version"]) for p in market["plugins"]] == [
+        ("mace", __version__),
+        ("mace-messages", __version__),
+    ]
+    for client in ("claude", "codex"):
+        assert (
+            json.loads((MESSAGES / f".{client}-plugin" / "plugin.json").read_text())["version"] == __version__
+        )
     # Generic: the address is the user's, asked at install, with the local default.
     assert claude["mcpServers"]["mace"]["url"] == "${user_config.mace_url}"
     assert claude["userConfig"]["mace_url"]["default"] == "http://127.0.0.1:7820/mcp"
@@ -33,8 +42,8 @@ def test_manifests_parse_and_carry_the_release_version():
 
 def test_skills_have_front_matter_and_name_only_real_tools():
     tools = {tool.name for tool in build_mcp(service=None)._tool_manager.list_tools()}
-    skills = sorted(PLUGIN.glob("skills/*/SKILL.md"))
-    assert len(skills) >= 4
+    skills = sorted([*PLUGIN.glob("skills/*/SKILL.md"), *MESSAGES.glob("skills/*/SKILL.md")])
+    assert len(skills) >= 5
     for path in skills:
         text = path.read_text()
         head = re.match(r"---\nname: (\S+)\ndescription: (.+)\n---\n", text)
@@ -62,5 +71,7 @@ def test_skills_have_front_matter_and_name_only_real_tools():
             # propose_page_deprecate and search/get_context results
             "replaced_by",
             "out_of_date",
+            # open_inbox
+            "wake_url",
         }
         assert named - not_tools <= tools, (path.name, sorted(named - not_tools - tools))

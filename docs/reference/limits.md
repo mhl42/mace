@@ -49,6 +49,11 @@ projects. The owner, in the browser, is not limited.
 | New input stored per hour | 200 MiB | `MACE_AGENT_INPUT_MIB_PER_HOUR` |
 | Page changes waiting for review at once | 50 | `MACE_AGENT_OPEN_PROPOSALS` |
 | Projects in a connection's scope | 1–200, or all | — |
+| Message to another agent | 8,000 characters | — |
+| Messages sent per hour | 30, counted anew when MACE restarts | — |
+| Unread messages in one inbox | 50 | — |
+| Messages returned by one `read_messages` | 10, and 24,000 bytes of text unless a single message is longer; `more` says that others wait | — |
+| Inboxes per connection | 20; after 30 days without use, one is removed when an agent next opens an inbox | — |
 | Client token lifetime | 30, 90 (default) or 365 days, or never | — |
 
 Some calls count as several: `get_context` counts one per 8,000 tokens of budget, plus one when it

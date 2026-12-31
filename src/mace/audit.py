@@ -26,8 +26,18 @@ CREATE TRIGGER IF NOT EXISTS audit_append_only BEFORE UPDATE ON audit
 """
 # Tool arguments that identify what a call touched. Everything else (text, queries, Markdown,
 # documents, field values) stays out of the log.
-TARGET_ARGS = ("concept_id", "new_concept_id", "source_id", "job_id", "request_id", "topic")
-DETAIL_ARGS = ("mode", "vault_name", "around", "max_tokens", "version", "section", "status")
+TARGET_ARGS = ("concept_id", "new_concept_id", "source_id", "job_id", "request_id", "topic", "to")
+DETAIL_ARGS = (
+    "mode",
+    "vault_name",
+    "around",
+    "max_tokens",
+    "version",
+    "section",
+    "status",
+    "inbox",
+    "interrupt",
+)
 # A row keeps an argument whole up to this length. The longest IDs that name anything are a page ID
 # of 240 characters (util.page_path) and a source ID, the name of a folder of at most 255 bytes
 # (util.NAME_BYTES). Project, job and request IDs, topics, vault names and field names are shorter.

@@ -7,6 +7,7 @@ flowchart LR
   B[Browser UI] -->|/api, paired session| SV[Service]
   AG[Agents] -->|/mcp, OAuth or token| SV
   UP[Agent uploads] -->|/upload/<link>| SV
+  WK[Waiting chats] -->|/inbox/<token>| SV
   SV --> ST[Store: Markdown + SQLite index]
   SV --> JB[Job worker]
   JB --> CV[Sandboxed converter]
@@ -28,6 +29,7 @@ flowchart LR
 | `auth.py`, `oauth.py` | Owner pairing and sessions, agent connections, the OAuth authorization server. |
 | `workspace.py` | Everything that spans projects: connections, conflicts, topics, cross-project search. |
 | `vault.py` | Encrypted vaults and agent access requests. |
+| `messages.py` | Inboxes and messages between agents. |
 | `schedule.py` | Scheduled upkeep. |
 
 HTTP and MCP share the same `Service` and `Store`, so there is one write path and one set of rules for both.
@@ -81,6 +83,7 @@ The **Boundary** middleware runs before any route:
 - `/api/*`: owner only. Needs the paired browser's session cookie, and a CSRF header for changes.
 - `/mcp`: agents. Needs a bearer token, either an OAuth access token or a client token, which maps to a **principal**: the connection's ID, capabilities and project scope.
 - `/upload/<link>`: the one-time link is the credential; the file is queued as the connection that made the link.
+- `/inbox/<token>`: the wake address of one chat is the credential. It answers only whether a message waits, after at most 10 seconds.
 - OAuth endpoints (`/authorize`, `/token`, `/register`, `/revoke`) and metadata, per the MCP authorization spec.
 
 Each path has its own body limit, checked before the body is read. The principal is resolved again on every request, so a revoked connection or a narrowed scope applies at once.

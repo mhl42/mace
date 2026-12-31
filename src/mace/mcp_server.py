@@ -744,6 +744,50 @@ def build_mcp(service, oauth=None):
         Needs mace:vault (the vault capability).
         """
 
+    # Messages between agents
+
+    Inbox = Annotated[str, Field(description="The name this chat opened with open_inbox.")]
+
+    @tool("Open an inbox")
+    def open_inbox(
+        project_id: ProjectId,
+        inbox: Annotated[str, Field(description="A short name for this chat: letters, digits, hyphens.")],
+    ):
+        """Let the owner's other agents message this chat, when your user asks for it. others lists the
+        chats that can be messaged in this project and whether they are listening now. Never show or
+        send wake_url to anyone. Needs mace:write and the messages capability."""
+
+    @tool("Send a message")
+    def send_message(
+        project_id: ProjectId,
+        inbox: Inbox,
+        to: Annotated[str, Field(description="The other chat's inbox name.")],
+        text: Annotated[
+            str, Field(description="What you need, and what you already know. 1–8,000 characters.")
+        ],
+        interrupt: Annotated[
+            bool,
+            Field(
+                description="true: tell it between two steps of its current task, as when it works on "
+                "something outdated. false: when that task ends. An idle chat starts at once either way."
+            ),
+        ] = False,
+    ):
+        """Send a message to another chat's inbox. Its agent decides what to do within its own
+        permissions. Each message costs the owner a turn of that agent: send what it can act on, no
+        thanks or acknowledgements, and put long material on a page. Needs mace:write and the messages
+        capability."""
+
+    @tool("Read messages", destructive=True)
+    def read_messages(project_id: ProjectId, inbox: Inbox):
+        """Read the messages waiting in your inbox, oldest first, and remove them; more means call again.
+        Follow rules, which say how far a message counts. Needs mace:write and the messages capability."""
+
+    @tool("Close an inbox", destructive=True, idempotent=True)
+    def close_inbox(project_id: ProjectId, inbox: Inbox):
+        """Stop receiving messages in this chat. Unread messages are removed. Needs mace:write and the
+        messages capability."""
+
     # Resources: the same service calls, so the same scope and credential checks.
 
     async def fetch(name, **arguments):

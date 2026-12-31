@@ -231,6 +231,25 @@ def test_refresh_rotation_downscoping_replay_and_client_binding(client):
     assert call(client, rotated["access_token"]).status_code == 401
 
 
+def test_messages_between_agents_need_the_write_scope(client):
+    project = client.post("/api/projects", json={"name": "Messages"}).json()["id"]
+    app = register(client)
+    reading = client.post(
+        "/api/oauth/requests/" + begin(client, app, scope=READ),
+        json={"allow": True, "capabilities": ["messages"]},
+    )
+    assert reading.status_code == 403
+    code = approve(client, begin(client, app), capabilities=["messages"])
+    tokens = exchange(client, app, code).json()
+    assert tokens["scope"] == READ + " " + WRITE
+    open_inbox = ("open_inbox", {"project_id": project, "inbox": "research"})
+    opened = call(client, tokens["access_token"], *open_inbox).json()["result"]
+    assert opened["structuredContent"]["wake_url"].startswith(ORIGIN + "/inbox/")
+    narrowed = refresh(client, app, tokens["refresh_token"], scope=READ).json()
+    refused = call(client, narrowed["access_token"], *open_inbox).json()["result"]
+    assert refused["structuredContent"]["error"]["code"] == "FORBIDDEN"
+
+
 def test_request_code_and_access_expiry(client):
     app = register(client)
     request_id = begin(client, app)

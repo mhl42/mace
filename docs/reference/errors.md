@@ -48,6 +48,7 @@ an unknown ID.
 | `REQUEST_NOT_FOUND` | Vault request, or one that expired. |
 | `NOT_FOUND` | Vault. |
 | `UPLOAD_NOT_FOUND` | Upload link: unknown, already used or expired. Ask for a new one with `create_upload`. |
+| `INBOX_NOT_FOUND` | Inbox for messages between agents: not open, closed, or its agent may no longer use it. |
 
 ## Ingestion errors
 

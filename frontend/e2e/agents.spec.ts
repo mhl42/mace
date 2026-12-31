@@ -46,31 +46,32 @@ test("an agent's page change waits in Reviews, and Settings shows its capabiliti
   await expect(writer).toContainText("Never used");
   await expect(writer).toContainText("Expires");
 
-  // The agent writes a page: it becomes a proposal, not a published page.
-  const created = await page.request.post("/mcp", {
-    headers: {
-      Authorization: "Bearer " + token,
-      Accept: "application/json, text/event-stream",
-      "MCP-Protocol-Version": "2025-11-25",
-    },
-    data: {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name: "create_page",
-        arguments: {
-          project_id: project.id,
-          concept_id: "concepts/release-train",
-          idempotency_key: "browser-1",
-          markdown:
-            "---\ntype: Concept\ntitle: Release train\nsources:\n- resource: https://example.com/release\n---\n\n# Release train\n\nShip every second Tuesday.\n",
-        },
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const response = await page.request.post("/mcp", {
+      headers: {
+        Authorization: "Bearer " + token,
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-11-25",
       },
-    },
+      data: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: { project_id: project.id, ...args } },
+      },
+    });
+    const result = (await response.json()).result;
+    expect(result.isError).toBeFalsy();
+    return result;
+  };
+
+  // The agent writes a page: it becomes a proposal, not a published page.
+  const result = await call("create_page", {
+    concept_id: "concepts/release-train",
+    idempotency_key: "browser-1",
+    markdown:
+      "---\ntype: Concept\ntitle: Release train\nsources:\n- resource: https://example.com/release\n---\n\n# Release train\n\nShip every second Tuesday.\n",
   });
-  const result = (await created.json()).result;
-  expect(result.isError).toBeFalsy();
   expect(result.structuredContent.state).toBe("needs_review");
 
   // Settings shows the use and the activity of the connection.
@@ -85,12 +86,27 @@ test("an agent's page change waits in Reviews, and Settings shows its capabiliti
     .getByRole("button", { name: "Change access for Page writer" })
     .click();
   await writer.getByLabel("Add sources").check();
+  await writer.getByLabel("Request vault access").check();
+  await writer.getByLabel("Message your other agents").check();
   await writer
     .getByRole("button", { name: "Save access", exact: true })
     .click();
   await expect(writer).toContainText(
-    "Token · Read, add sources, propose page changes",
+    "Token · Read, add sources, propose page changes, request vault access, message your other agents",
   );
+
+  // The activity names both chats of a message, but not its text.
+  await call("open_inbox", { inbox: "research" });
+  await call("open_inbox", { inbox: "reviewer" });
+  await call("send_message", {
+    inbox: "research",
+    to: "reviewer",
+    text: "Is the release train still right?",
+  });
+  await page.reload();
+  await writer.getByRole("button", { name: "Activity of Page writer" }).click();
+  await expect(activity).toContainText("reviewer · from research");
+  await expect(activity).not.toContainText("still right");
 
   // The bell opens the agent's proposal; the owner accepts it and the page is published.
   const bell = page.getByRole("button", { name: "1 item waits for you" });

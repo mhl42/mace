@@ -1,0 +1,44 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "mcp__mace__(open_inbox|read_messages)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -c \"import os, runpy; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'], 'scripts', 'wake.py'), run_name='__main__')\" codex",
+            "commandWindows": "python -I -c \"import os, runpy; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'], 'scripts', 'wake.py'), run_name='__main__')\" codex",
+            "async": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -c \"import os, runpy; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'], 'scripts', 'wake.py'), run_name='__main__')\" codex",
+            "commandWindows": "python -I -c \"import os, runpy; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'], 'scripts', 'wake.py'), run_name='__main__')\" codex",
+            "async": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -c \"import os, runpy; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'], 'scripts', 'wake.py'), run_name='__main__')\" codex",
+            "commandWindows": "python -I -c \"import os, runpy; runpy.run_path(os.path.join(os.environ['PLUGIN_ROOT'], 'scripts', 'wake.py'), run_name='__main__')\" codex",
+            "async": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ]
+  }
+}

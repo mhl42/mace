@@ -13,6 +13,7 @@ MACE is a local knowledge base that people and AI agents share. These pages are 
 - [Remote access](guides/remote-access.md): reach MACE from other computers and hosted chats.
 - [Add knowledge](guides/add-knowledge.md): files, web pages, text, and uploads from agents.
 - [Reviews](guides/reviews.md): accept or reject proposed changes, reorganise pages, find evidence, resolve conflicts.
+- [Messages between agents](guides/agent-messages.md): let the chats of your agents ask each other for work.
 - [Vaults](guides/vaults.md): encrypted storage for confidential documents, and agent access to them.
 - [Backups and upgrades](guides/backups-and-upgrades.md): export, import, back up and update.
 - [Troubleshooting](guides/troubleshooting.md): logs and common errors.

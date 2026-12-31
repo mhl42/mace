@@ -1,0 +1,41 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "mcp__(plugin_mace_)?mace__(open_inbox|read_messages)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "for python in python3 python; do \"$python\" -I -c \"\" 2>/dev/null && exec \"$python\" -I \"$CLAUDE_PLUGIN_ROOT/scripts/wake.py\" claude; done; exit 0",
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "for python in python3 python; do \"$python\" -I -c \"\" 2>/dev/null && exec \"$python\" -I \"$CLAUDE_PLUGIN_ROOT/scripts/wake.py\" claude; done; exit 0",
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "for python in python3 python; do \"$python\" -I -c \"\" 2>/dev/null && exec \"$python\" -I \"$CLAUDE_PLUGIN_ROOT/scripts/wake.py\" claude; done; exit 0",
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ]
+  }
+}

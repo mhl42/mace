@@ -23,6 +23,21 @@
         "name": "Mostly Harmless",
         "url": "https://mhl42.ai"
       }
+    },
+    {
+      "name": "mace-messages",
+      "source": "./plugins/mace-messages",
+      "description": "Lets your agents' chats message each other through MACE, and wakes a chat when a message waits",
+      "version": "0.5.7",
+      "keywords": [
+        "agents",
+        "messages",
+        "mcp"
+      ],
+      "author": {
+        "name": "Mostly Harmless",
+        "url": "https://mhl42.ai"
+      }
     }
   ]
 }

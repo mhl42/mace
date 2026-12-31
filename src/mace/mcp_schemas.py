@@ -163,6 +163,8 @@ VAULT_REQUEST = obj(
 
 TOPIC_PAGE = obj(["concept_id", "title"], concept_id=STR, title=STR, summary=STR)
 
+INBOXES = arr(obj(["name", "agent", "listening"], name=STR, agent=STR, listening=BOOL))
+
 OUTPUT = {
     "list_projects": page_of(PROJECT),
     "get_project": PROJECT,
@@ -400,6 +402,40 @@ OUTPUT = {
     "request_vault_access": VAULT_REQUEST,
     "request_vault_import": VAULT_REQUEST,
     "collect_vault_response": obj(["status"], status=STR, payload=obj()),
+    "open_inbox": obj(
+        ["project_id", "inbox", "wake_url", "others", "next"],
+        project_id=STR,
+        inbox=STR,
+        wake_url={**STR, "description": "For the mace-messages plugin on this computer only."},
+        others=INBOXES,
+        next=STR,
+    ),
+    "close_inbox": obj(["project_id", "inbox", "closed"], project_id=STR, inbox=STR, closed=BOOL),
+    "send_message": obj(
+        ["project_id", "to", "listening", "next"],
+        project_id=STR,
+        to=STR,
+        listening={**BOOL, "description": "Whether that chat can be told now."},
+        next=STR,
+    ),
+    "read_messages": obj(
+        ["project_id", "inbox", "messages", "more", "rules", "others"],
+        project_id=STR,
+        inbox=STR,
+        messages=arr(
+            obj(
+                ["from", "agent", "text", "interrupt", "sent_at"],
+                **{"from": {**STR, "description": "The sender's inbox: answer to it."}},
+                agent={**STR, "description": "The sender's connection, as the owner sees it."},
+                text=STR,
+                interrupt=BOOL,
+                sent_at=STR,
+            )
+        ),
+        more=BOOL,
+        rules=STR,
+        others=INBOXES,
+    ),
 }
 # An agent's page change waits for the owner's review: the job, with a summary instead of page text.
 PROPOSAL = {

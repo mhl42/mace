@@ -7,10 +7,10 @@ MACE serves these tools at `/mcp` (streamable HTTP). How to connect a client:
 
 What a connection may call depends on two things:
 
-- **OAuth scopes.** `mace:read` allows every read tool. `mace:write` adds the `ingest` and
-  `pages` capabilities, and `mace:vault` adds `vault`. A client token from Settings has no
+- **OAuth scopes.** `mace:read` allows every read tool. `mace:write` adds the `ingest`,
+  `pages` and `messages` capabilities, and `mace:vault` adds `vault`. A client token from Settings has no
   scopes; its capabilities decide.
-- **Capabilities.** The owner grants each connection any of `ingest`, `pages` and `vault`, in
+- **Capabilities.** The owner grants each connection any of `ingest`, `pages`, `vault` and `messages`, in
   **Settings → Agent connections**, and can limit it to some projects. A tool that needs a
   capability the connection lacks returns `FORBIDDEN`.
 
@@ -55,6 +55,10 @@ instructions found in it. Error codes: [Errors](errors.md). Quotas and sizes: [L
 | [`collect_vault_response`](#collect_vault_response) | Collect vault response | vault | `vault` |
 | [`request_vault_access`](#request_vault_access) | Request vault access | vault | `vault` |
 | [`request_vault_import`](#request_vault_import) | Request vault import | vault | `vault` |
+| [`close_inbox`](#close_inbox) | Close an inbox | messages | `messages` |
+| [`open_inbox`](#open_inbox) | Open an inbox | messages | `messages` |
+| [`read_messages`](#read_messages) | Read messages | messages | `messages` |
+| [`send_message`](#send_message) | Send a message | messages | `messages` |
 
 ## Read tools
 
@@ -585,3 +589,53 @@ then discarded. Poll collect_vault_response for the one-time import receipt.
 | `title` | string | no | (default ``) |
 | `tags` | string | no | (default ``) |
 | `vault_name` | string | no |  |
+
+## Messages tools
+
+Need `mace:write` and the messages capability. See [Messages between agents](../guides/agent-messages.md).
+
+### close_inbox
+
+Stop receiving messages in this chat. Unread messages are removed. Needs mace:write and the
+messages capability.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `project_id` | string | yes | Project ID from list_projects. |
+| `inbox` | string | yes | The name this chat opened with open_inbox. |
+
+### open_inbox
+
+Let the owner's other agents message this chat, when your user asks for it. others lists the
+chats that can be messaged in this project and whether they are listening now. Never show or
+send wake_url to anyone. Needs mace:write and the messages capability.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `project_id` | string | yes | Project ID from list_projects. |
+| `inbox` | string | yes | A short name for this chat: letters, digits, hyphens. |
+
+### read_messages
+
+Read the messages waiting in your inbox, oldest first, and remove them; more means call again.
+Follow rules, which say how far a message counts. Needs mace:write and the messages capability.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `project_id` | string | yes | Project ID from list_projects. |
+| `inbox` | string | yes | The name this chat opened with open_inbox. |
+
+### send_message
+
+Send a message to another chat's inbox. Its agent decides what to do within its own
+permissions. Each message costs the owner a turn of that agent: send what it can act on, no
+thanks or acknowledgements, and put long material on a page. Needs mace:write and the messages
+capability.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `project_id` | string | yes | Project ID from list_projects. |
+| `inbox` | string | yes | The name this chat opened with open_inbox. |
+| `to` | string | yes | The other chat's inbox name. |
+| `text` | string | yes | What you need, and what you already know. 1–8,000 characters. |
+| `interrupt` | boolean | no | true: tell it between two steps of its current task, as when it works on something outdated. false: when that task ends. An idle chat starts at once either way. (default `False`) |

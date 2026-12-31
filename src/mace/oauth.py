@@ -37,7 +37,7 @@ from .util import dumps, now, plain_line
 READ, WRITE, VAULT = "mace:read", "mace:write", "mace:vault"
 SCOPES = [READ, WRITE, VAULT]
 # What each OAuth scope lets the owner grant on the consent page. Reading is always granted.
-SCOPE_CAPABILITIES = {WRITE: ("ingest", "pages"), VAULT: ("vault",)}
+SCOPE_CAPABILITIES = {WRITE: ("ingest", "pages", "messages"), VAULT: ("vault",)}
 ACCESS_SECONDS, REFRESH_SECONDS = 900, 30 * 86400
 MAX_CLIENTS, MAX_PENDING = 256, 100
 # Unauthenticated registrations and approval requests per minute, each kind counted for the whole
@@ -307,7 +307,7 @@ class OAuth:
         return items
 
     def decide(self, request_id, allow, writable=False, projects=None, capabilities=None):
-        """The owner's answer. `capabilities` (ingest, pages, vault) replaces `writable`, which grants
+        """The owner's answer. `capabilities` (ingest, pages, vault, messages) replaces `writable`, which grants
         ingest and pages; each needs the OAuth scope the client requested for it."""
         # Validate before the request is consumed, so a bad selection can be corrected.
         scope = self.credentials.scope(projects) if allow else None

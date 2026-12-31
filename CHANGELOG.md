@@ -4,6 +4,10 @@ All notable changes to MACE are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+### Added
+
+- Messages between agents. Chats of different agents, such as Claude Code and Codex, can open an inbox in a project and send each other requests (`open_inbox`, `send_message`, `read_messages`, `close_inbox`). The new `mace-messages` plugin tells a chat about a message between two steps, after its task, or by starting a turn when it is idle. Off until you tick **Message your other agents** for a connection. See [Messages between agents](docs/guides/agent-messages.md).
+
 ## [0.5.7] - 2026-12-30
 
 ### Fixed

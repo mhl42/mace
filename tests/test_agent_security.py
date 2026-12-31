@@ -11,7 +11,7 @@ from test_oauth import call as mcp_call
 from workspace_fakes import WorkspaceProvider
 
 from mace import audit, okf
-from mace.auth import OWNER
+from mace.auth import CAPABILITIES, OWNER
 from mace.errors import MaceError
 from mace.oauth import OAuth
 from mace.service import RateLimiter
@@ -992,6 +992,19 @@ def vault_grant(client):
     ).json()
     code = granted["redirect_uri"].split("code=")[1].split("&")[0]
     return app, exchange(client, app, code).json()
+
+
+def test_a_connection_can_get_every_capability(client):
+    every = list(CAPABILITIES)
+    created, _ = connect(client, "Everything", capabilities=every)
+    path = "/api/clients/" + created["id"]
+    assert client.patch(path, json={"capabilities": []}).json()["capabilities"] == []
+    assert client.patch(path, json={"capabilities": every}).json()["capabilities"] == every
+    request_id = begin(client, register(client), scope="mace:read mace:write mace:vault")
+    decision = client.post("/api/oauth/requests/" + request_id, json={"allow": True, "capabilities": every})
+    assert decision.status_code == 200, decision.text
+    grant = next(c for c in client.get("/api/clients").json()["items"] if c["method"] == "oauth")
+    assert grant["capabilities"] == every
 
 
 def vault_result(client, token):

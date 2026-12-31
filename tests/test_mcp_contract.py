@@ -55,6 +55,7 @@ WRITE_TOOLS = {
 }
 # Vault tools need the vault capability (OAuth mace:vault), which no connection has by default.
 VAULT_TOOLS = {"request_vault_access", "request_vault_import", "collect_vault_response"}
+MESSAGE_TOOLS = {"open_inbox", "send_message", "read_messages", "close_inbox"}
 
 
 class Agent:
@@ -124,7 +125,7 @@ async def world(paired, topic):  # noqa: F811
 def test_tools_carry_annotations_descriptions_and_schemas(client):
     agent = Agent(client)
     tools = {t["name"]: t for t in agent.rpc("tools/list")["result"]["tools"]}
-    assert set(tools) >= READ_TOOLS | WRITE_TOOLS | VAULT_TOOLS
+    assert set(tools) >= READ_TOOLS | WRITE_TOOLS | VAULT_TOOLS | MESSAGE_TOOLS
     assert "reorganise_project" not in tools
     # Paid model runs on demand stay with the owner.
     assert not {"find_evidence", "reorganise", "improve"} & set(tools)
@@ -144,6 +145,10 @@ def test_tools_carry_annotations_descriptions_and_schemas(client):
             assert "mace:write" in tool["description"], name
         if name in VAULT_TOOLS:
             assert "mace:vault" in tool["description"], name
+        if name in MESSAGE_TOOLS:
+            assert (
+                "messages\ncapability" in tool["description"] or "messages capability" in tool["description"]
+            )
     assert "untrusted" in tools["read_page"]["description"]
     for name in ("ingest_text", "ingest_url", "ingest_texts", "create_upload"):
         # Synthesis takes minutes: agents report the queued job and go on, not wait in a loop.

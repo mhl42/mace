@@ -21,10 +21,10 @@ MACE serves these tools at `/mcp` (streamable HTTP). How to connect a client:
 
 What a connection may call depends on two things:
 
-- **OAuth scopes.** `mace:read` allows every read tool. `mace:write` adds the `ingest` and
-  `pages` capabilities, and `mace:vault` adds `vault`. A client token from Settings has no
+- **OAuth scopes.** `mace:read` allows every read tool. `mace:write` adds the `ingest`,
+  `pages` and `messages` capabilities, and `mace:vault` adds `vault`. A client token from Settings has no
   scopes; its capabilities decide.
-- **Capabilities.** The owner grants each connection any of `ingest`, `pages` and `vault`, in
+- **Capabilities.** The owner grants each connection any of `ingest`, `pages`, `vault` and `messages`, in
   **Settings → Agent connections**, and can limit it to some projects. A tool that needs a
   capability the connection lacks returns `FORBIDDEN`.
 
@@ -36,6 +36,11 @@ GROUPS = (
     ("Read", "Need `mace:read` only."),
     ("Write", "Need `mace:write` and the capability shown."),
     ("Vault", "Need `mace:vault` and the vault capability. See [Vaults](../guides/vaults.md)."),
+    (
+        "Messages",
+        "Need `mace:write` and the messages capability. See "
+        "[Messages between agents](../guides/agent-messages.md).",
+    ),
 )
 
 
@@ -56,6 +61,8 @@ def tools():
 def group(tool, capability):
     if capability == "vault":
         return "Vault"
+    if capability == "messages":
+        return "Messages"
     return "Read" if tool.annotations.read_only_hint else "Write"
 
 

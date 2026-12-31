@@ -13,6 +13,7 @@ from .errors import MaceError
 from .fetch import MAX_INPUT
 from .jobs import Jobs
 from .limits import AGENT_CALL_BURST, AGENT_CALLS_PER_MINUTE
+from .messages import Messages
 from .vault import Vault
 from .workspace import EXTRACTED, Workspace
 
@@ -35,6 +36,10 @@ TOOL_CAPABILITY = {
     "request_vault_access": "vault",
     "collect_vault_response": "vault",
     "request_vault_import": "vault",
+    "open_inbox": "messages",
+    "close_inbox": "messages",
+    "send_message": "messages",
+    "read_messages": "messages",
 }
 
 
@@ -187,6 +192,7 @@ class Service:
         self.workspace = Workspace(store, jobs)
         self.limiter = RateLimiter()
         self.uploads = Uploads()
+        self.messages = Messages(store, self._may_message)
 
     def call(self, name, principal, **args):
         """One application operation. An agent's call is rate limited and recorded in the audit log."""
@@ -237,6 +243,15 @@ class Service:
             return self.vault.request_import(principal, **args)
         if name in VIEWS:
             return VIEWS[name](self, principal, **args)
+        if name == "open_inbox":
+            self.store.project(args["project_id"])
+            return self.messages.open(principal, **args, origin=request_origin.get() or self.origin)
+        if name == "close_inbox":
+            return self.messages.close(principal, **args)
+        if name == "send_message":
+            return self.messages.send(principal, **args)
+        if name == "read_messages":
+            return self.messages.read(principal, **args)
         if name == "list_projects":
             return self.store.projects(**args, only=principal.projects)
         if name in ("search", "get_context"):
@@ -390,6 +405,16 @@ class Service:
                 "SELECT * FROM clients WHERE id=? AND revoked=0 AND (expires IS NULL OR expires>?)",
                 (client_id, time.time()),
             ).fetchone()
+
+    def _may_message(self, client_id, project_id):
+        """The label of a connection that may exchange messages in a project now, or None."""
+        if client_id == OWNER.id:
+            return OWNER.label
+        row = self._live_client(client_id)
+        principal = principal_of(row) if row else None
+        if principal is None or not principal.can("messages"):
+            return None
+        return principal.name if principal.projects is None or project_id in principal.projects else None
 
     def redeem_upload(self, token, data):
         """Queue a file sent to a one-time link, as the connection that asked for the link."""

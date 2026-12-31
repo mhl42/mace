@@ -20,6 +20,7 @@ from . import __version__, audit, desktop, evidence, extract, waiting
 from .archives import MAX_ARCHIVE, export_project, import_project
 from .auth import (
     BROWSER_SESSION_SECONDS,
+    CAPABILITIES,
     DEFAULT_EXPIRY_DAYS,
     MAX_SCOPE_PROJECTS,
     OWNER,
@@ -131,14 +132,14 @@ class Restore(StrictModel):
     expected_revision: str | None = None
 
 
-Capability = Literal["ingest", "pages", "vault"]
+Capability = Literal["ingest", "pages", "vault", "messages"]
 
 
 class ClientCreate(StrictModel):
     label: str
     # Without capabilities, writable grants ingest and pages, as before capabilities existed.
     writable: bool = False
-    capabilities: list[Capability] | None = Field(default=None, max_length=3)
+    capabilities: list[Capability] | None = Field(default=None, max_length=len(CAPABILITIES))
     direct_publish: bool = False
     projects: list[str] | None = Field(default=None, max_length=MAX_SCOPE_PROJECTS)
     # Days until the token expires; null never expires.
@@ -149,14 +150,14 @@ class ClientUpdate(StrictModel):
     """Fields left out keep their value; projects null means every project."""
 
     projects: list[str] | None = Field(default=None, max_length=MAX_SCOPE_PROJECTS)
-    capabilities: list[Capability] | None = Field(default=None, max_length=3)
+    capabilities: list[Capability] | None = Field(default=None, max_length=len(CAPABILITIES))
     direct_publish: bool | None = None
 
 
 class OAuthDecision(StrictModel):
     allow: bool
     writable: bool = False
-    capabilities: list[Capability] | None = Field(default=None, max_length=3)
+    capabilities: list[Capability] | None = Field(default=None, max_length=len(CAPABILITIES))
     projects: list[str] | None = Field(default=None, max_length=MAX_SCOPE_PROJECTS)
 
 
@@ -1079,6 +1080,18 @@ def create_app(
             service.uploads.release(token)
             raise
         return await asyncio.to_thread(service.redeem_upload, token, data)
+
+    @app.get("/inbox/{token}")
+    async def wake(
+        token: str,
+        after: int = Query(0, ge=0, lt=2**63),
+        busy: bool = False,
+        waiter: int = Query(0, ge=0, lt=2**63),
+    ):
+        # The address is the credential: open_inbox gave it to one chat. It tells whether a message
+        # waits, never what it says; the chat reads that with its own connection.
+        waiting = await service.messages.wait(token, after, busy, waiter)
+        return Response(status_code=204) if waiting is None else {"waiting": waiting}
 
     @app.get("/api/projects/{project_id}/jobs")
     def job_list(project_id: str, cursor: str | None = None, limit: int = 100):
