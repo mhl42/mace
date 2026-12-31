@@ -479,18 +479,19 @@ Moving to a VPS requires authenticated remote sessions, TLS, remote MCP authoriz
 
 ### 12.1 Teams and hosting (planned for v1)
 
-Decided on 2026-12-30 and not built yet. [Teams and hosting](docs/concepts/teams-and-hosting.md) has the full design.
+Decided on 2026-12-30, updated on 2026-12-31 after a trial, and not built yet. [Teams and hosting](docs/concepts/teams-and-hosting.md) has the full design.
 
-- **Two setups from one image.** The personal setup keeps Markdown files and SQLite. The server setup, for teams and hosting, uses Postgres and S3-compatible object storage behind the same storage interface, and both pass the same tests. On a server, Postgres is authoritative and a publication is one transaction; the OKF bundle remains the export and import format. Chosen over one SQLite store per organisation, which ties each organisation to one machine and makes failover and upgrades fragile.
+- **Two setups from one image.** The personal setup keeps Markdown files and SQLite. The server setup, for teams and hosting, uses Postgres and S3-compatible object storage behind the same storage interface, and both pass the same tests. On a server, Postgres is authoritative and a publication is one transaction; the OKF bundle remains the export and import format. Chosen over one SQLite store per organisation, which ties each organisation to one machine and makes failover and upgrades fragile. Search keeps the BM25 formula and field weights of SQLite, with statistics per project, because Postgres's built-in ranking was clearly worse.
 - **Stateless app servers and separate workers**, with the job queue in Postgres. No separate gateway, Redis or search server.
-- **Organisations** are separated by the `(principal, project, action)` check and, independently, by Postgres row-level security.
+- **Organisations** are separated by the `(principal, project, action)` check and, independently, by Postgres row-level security, which does not protect against injected SQL.
 - **Roles.** Organisation: Owner, Admin, Member, Auditor. Project: Viewer, Contributor, Editor, Manager, given to people or teams; the highest applies.
-- **Sign-in** uses OpenID Connect through Keycloak, which brokers company OIDC and SAML providers. SCIM provisions members and teams.
+- **Sign-in** uses OpenID Connect through Keycloak, which brokers company OIDC and SAML providers.
+- **People, teams and roles** live in MACE's database, and every request checks that the person is still active. MACE serves SCIM with an address and key per organisation, using the scim2-server library for the protocol. Chosen over Keycloak's SCIM, which covers a whole realm and let one organisation switch off another's people in the trial. Check this choice again before building it.
 - **Agents.** MACE stays their authorization server and the MCP tools don't change. An agent's rights are the overlap of its person's role, the grant and the organisation's policy, resolved on every call. Add Client ID Metadata Documents, keep dynamic registration, and accept enterprise-managed authorization where supported.
 - **Vaults** stay personal.
 - **Deployment** starts with Docker Compose on one server. Kubernetes and a standby database follow when uptime or load needs them.
 
-A trial covers Postgres storage and search, isolation between organisations, a crash during a write, converter isolation in containers, restore, and Keycloak before implementation starts.
+A trial on 2026-12-31 covered Postgres storage and search, isolation between organisations, crashes during a write, converter isolation in containers, restore, Keycloak sign-in and SCIM. Its results, and what it did not cover, are in the design page.
 
 ## 13. Acceptance criteria
 
